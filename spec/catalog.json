@@ -1,90 +1,16 @@
 {
-  "schema": 1,
+  "schema": 2,
   "repository": "chrono-harness/chrono-harness-judge-filemap",
   "requirements": [
     {
-      "id": "judge-filemap/section-5",
-      "title": "5. DELTA 与依赖图算法",
-      "requires": [],
-      "text": "## 5. DELTA 与依赖图算法\n\n在宿主定义的治理／输入范围内，DELTA 选择充分的前提是：两状态实际语义输入及其直接/间接依赖均完整登记，且判官/测试谓词具有局部性：仅由已登记的语义输入决定，未受变更输入及其闭包影响的谓词保持不变；外部输入也属于状态。图上闭包仅是相对于给定登记图的机械事实，真实依赖完整性与局部性是工程义务，不能由合法登记推出。\n\n该范围内未解决的必需依赖、已知缺失的 fixture、环境、外部输入或非局部影响须报输入/证据不足，AI 显式补登记或调整检查单元；不推断补边，不声称能自动发现所有遗漏，也不声称已检查每个历史对象或证明未来 Rust 实现。AI 的 declared-complete 工程声明及登记核验支持普通合同验收；普遍隐藏输入不存在的证明不是该验收前提，也不能从一次通过推出。\n\nDELTA 是 base tree 到 candidate tree 的集合差，包含路径、blob OID 和 mode。\n按字节稳定排序路径，用 Git `--no-renames` 的含 NUL 输出或等价库接口读取事实。\n增加 A：base 不存在、candidate 存在；修改 M：两端均存在，blob OID、mode 或 Git 对象 kind 不同；删除 D：仅 base 存在。\n重命名规范化为 D(old)+A(new)，不依赖 Git 相似度阈值；展示可附 rename 提示，不改变裁决。\n同内容改名仍须检查旧归属、旧消费者、旧测试和新路径登记。\n二进制文件也按 blob 比较；没有文本 diff 不等于没有 DELTA。\n\n逐路径条目判断由 `verified_status.rs::delta_for_entry` 直接读取实际两端 `TreeEntry` 并证明；\n`facts::Entry` 重导出同一类型，完整文本比较 mode、oid、kind。两端均缺失或三字段全部相同不产生记录，\nkind 单独变化也产生 M；产生记录时精确保留原路径和旧新 blob／mode，缺失端为 None，存在但为空的字段仍为 Some(\"\")。\n实际 `facts::Tree` 的路径键为同根 `TreePath`，内容身份与 UTF-8 字节顺序由其 Verus\n`same`／`order_spec` 定义；真实比较、构造、克隆和文本借用完成证明，保留原文且不归一化。\n`facts::delta` 直接调用同根 `delta_for_trees`：借用两棵实际树的全部原键值，按已证明的路径顺序\n线性合并。输出按完整 UTF-8 字节严格排序；对任意完整路径，输出投影恰为实际两端条目的零或一条\nA／D／M 记录，六字段完整保留，无遗漏、额外路径或重复。枚举到实际 map 的绑定、合并及终止均有证明；\n固定 vstd 的 BTreeMap `iter`／`next` 是明确采用的外部容器合同，返回完整键值及其严格顺序。\nGit 命令、原始输出解析、JSON 适配及整个 Git 事实获取仍有各自未完成的证明义务。\n\n第 1 步：读取 B/C 两份登记，解析变更文件及变更的记录 ID、字段和边。第 2 步：建立 `G = G_base ∪ G_candidate`，保留每条边来源 base/candidate/both。第 3 步：变更文件、已登记有效输入的两端变化为种子；登记变化另把变更记录目标加入种子；有类型边的增加、删除或改接必须把两端节点加入种子。例如只删除 `runner → runner-tests` 测试边，也把 runner 与旧测试作为影响种子。\n\n第 4 步：沿已登记的有类型正向边计算影响闭包，去重但保留来源和因果路径。第 5 步：选出候选测试、判官、成本项；验证删除/迁移事实后执行候选中仍存在的测试。第 6 步：每个 finding 必须关联一个 DELTA 路径或登记变更，以及明确的依赖因果链。没有因果链的旧缺陷不应成为本次错误；可作为未裁决 context 列出。\n\n可达节点集合不能代替有类型边、逐种子来源或执行要求。即使端点图与并集图的可达节点集合相同，也不能据此改用 candidate-only 图选测。例如 base 仅有 `project:p → test:t` 的 test-execution 边、candidate 删除该边、两端节点都已成为种子时，两图都到达这两个节点；只有保留旧边的并集仍选择旧测试。测试删除、替换或退役仍按第 6 节结算，不因节点已到达而省略。\n\n| 边 kind | 方向与含义 | 不允许的推断 |\n| --- | --- | --- |\n| compile | 输入文件→项目；依赖项目→消费者项目 | 不解析 Rust import 来补关系 |\n| build-input | manifest/lock/生成器/外部输入→项目 | 不把所有根目录文件当公共构建输入 |\n| runtime-input | 已明确选择的资产/宿主 canonical 材料及为保留原文、校验标记而读取的已有输出字节→消费项目 | 不将运行数据伪装成编译输入，也不由运行时扫描补登记 |\n| test-execution | 受影响项目/文件/脚本/输入→测试 ID | 不按文件名、测试名、Cargo 元数据猜测试 |\n| judge-trigger | 文件/项目→判官 ID | 不凭扩展名选判官 |\n\ncompile/build-input/runtime-input 可沿显式项目 compile 边继续传播，但只有 test-execution 边能选测试。workflow 的显式 stability 路径/测试及条件 integration.tests 同样是白名单关系；现役 FILEMAP impact v2 将适用要求降为有来源的 test-execution 边，再交同一闭包与执行链，见 [选择合同](docs/workflow-selection.md)。\n\n此步骤不认证分支、迁移或 integration 证据。配对关系表达所有权，不隐式产生测试边；缺配对执行边由 projects 判官报错。every-delta 判官始终被选择，judge-trigger 提供额外影响解释；二者取并集去重。依赖闭包需要读取未变文件和历史登记，这是读取上下文，不是重判历史文件。若某个声明的测试单元会验证完整项目，允许执行它；测试由 DELTA 选出且故障须说明因果。与该 DELTA 无因果关系的既存测试失败标为 `E_EVIDENCE_UNRESOLVED`，不能捏造通过或旧违规。\n\n删除文件从 base FILEMAP 取得 owner/依赖/成本；不能因为 candidate 不再登记而丢失影响。\n新增文件必须在 candidate 注册；修改文件必须在两端有可解释的注册或显式补登记记录。\n完整登记表可读作上下文；初始完整性检查只要求本轮新增、变更、受影响引用闭合。\n未改动、无影响的历史缺登记留给后续明确 migration DELTA；不假造全库已经合规。\nschema 不可解析影响本轮输入时是错误；不能以“历史问题”忽略无法构图。\n\n",
-      "origin": [
-        518,
-        565
-      ]
-    },
-    {
-      "id": "judge-filemap/section-5-1",
-      "title": "5.1 形式对应与保留义务",
-      "requires": [],
-      "text": "### 5.1 形式对应与保留义务\n\n以下对应固定引用 trureturing 修订 `5cd5558013f6e02612a617b2ba5b03db7a6de0f6` 的 [TwoStateLocalityIncrementalPreservation.lean](https://github.com/the-omega-institute/trureturing/blob/5cd5558013f6e02612a617b2ba5b03db7a6de0f6/D5/S3/ConceptDynamics/Governance/TwoStateLocalityIncrementalPreservation.lean)。\n\n模型只承载下述条件结论，不提升 Rust 实现、宿主登记或实际执行的验证状态。\n\n| SPEC 对象／义务 | 形式对象与结论 | 仍须履行的实现义务 |\n| --- | --- | --- |\n| 未受影响对象的旧结论可保留 | `TwoStateLocalityIncrementalPreservation.two_state_locality_yields_incremental_preservation`：若属性具两状态局部性，声明依赖包含两端实际读取，对象自身及这些依赖值均未变化，则两端属性等价 | 状态须包括政策、执行物、工具链、配置、环境及实际外部输入；缺失值须与空值区分。真实读取的包含关系和局部性仍是前提，FILEMAP 格式正确、哈希存在或图闭合均不证明它们 |\n\n`State` 对应固定端点，`Artifact` 对应受检查对象及其输入，`bytes` 对应包含缺失态的输入值；`reads` 是两端实际读取，`dep` 是宿主声明的依赖上界，`property` 是要保留的判定属性。使用 `Option String` 的精确应用已编译，可区分不存在与空字节。实际读取集合、局部性和依赖包含关系仍由宿主履行，不能把 `Local` 假设当作自动取得的结论。不另造仅包装既有结论的定理。\n\n已合并的 trureturing [PR #10868](https://github.com/the-omega-institute/trureturing/pull/10868) 在修订 `168e85c372e38d926a25892a5f752c3f9ad8a173` 的 [TYPED_GOVERNANCE_ADMISSION.md §Theorem 6](https://github.com/the-omega-institute/trureturing/blob/168e85c372e38d926a25892a5f752c3f9ad8a173/docs/develop/theory/TYPED_GOVERNANCE_ADMISSION.md#L190) 交付种子边更新的节点集合推论，并登记对应的 [atom](https://github.com/the-omega-institute/trureturing/blob/168e85c372e38d926a25892a5f752c3f9ad8a173/Meta/Digestion/atoms/sha256/e041845285be68b9a306b63e427dfde5f58b09e7b8c977c1099c760f214c432e) 与[吸收映射](https://github.com/the-omega-institute/trureturing/blob/168e85c372e38d926a25892a5f752c3f9ad8a173/Meta/Digestion/backfill/typed-governance-admission/absorbed-closed/e041845285be68b9a306b63e427dfde5f58b09e7b8c977c1099c760f214c432e.yaml)。\n\n它复用修订 `64b78db1ad18a8a90b42e13a412dfc281d5c0922` 中已冻结的 [ConsequenceClosure.lean](https://github.com/the-omega-institute/trureturing/blob/64b78db1ad18a8a90b42e13a412dfc281d5c0922/D5/S3/ConceptDynamics/DagCompletion/ConsequenceClosure.lean) 的 `ConsequenceClosure.consequenceClosure_least`、`ConsequenceClosure.consequenceClosure_successorClosed`、`ConsequenceClosure.subset_consequenceClosure`；该 PR 未新增命名 Lean 定理或冻结条目。\n\nTheorem 6 的派生结论是：给定任意顶点类型、两端有向关系及同一个种子集合，若每条新增或删除的关系边的终点都在种子中，则并集图、base 图、candidate 图从这些种子可达的节点集合相等。它允许环和无限顶点类型，路径仍是有限路径且允许零长度。证明遇到某端缺失的边时，从其已登记为种子的终点重新出发，因此不保留原来的起始种子。\n\n与 FILEMAP 的对应是：顶点取显式节点 ID，关系取“存在某种 kind 的登记边”，种子取本轮变更种子的节点集合。第 5 节要求变更边两端进入种子，强于该推论仅要求变更关系边终点的前提；从 Rust 的有类型登记变化到该前提的实现对应仍须核验。此结果不授权删除旧边，也不授权把逐种子解释、路径、边类型、测试选择或成本替换为节点集合。精确有类型边投影应用及下述删边反例的既有编译证据不构成 Rust 算法的形式验证。\n\n第 5 节的删边例子也给出实现对应的边界：把有类型边投影为“存在某个 kind 的边”，或只保留可达节点，会丢掉测试选择需要的信息。`project:p` 和 `test:t` 同为种子、唯一测试执行边被删除时，两图的可达节点均为这两个节点；candidate 图没有执行边，并集图保留旧执行边。因此任何只证明节点集合相等的结果都不足以替代旧边、逐种子解释、路径、测试选择、成本或退役义务。\n\n当前对应限于上述参数映射、冻结声明与派生推论、精确应用及反例的既有编译证据与现有行为回归。\n\n相关 Rust 消费者是 `crates/judge-filemap/src/{lib,graph}.rs`；`crates/judge-filemap-tests/tests/impact.rs` 的 `file_record_field_and_edge_add_delete_retarget_changes_seed_both_ends`、`base_only_test_edge_preserves_removed_requirement_owner_and_cost` 和 `pairing_and_test_record_seed_without_execution_edge_do_not_select` 分别约束变更种子、旧测试要求与仅到达测试节点不执行。\n\n上述外部数学模型不构成 Rust 相对模型的机械精化，也没有证明真实输入登记完整或任意判官确定性。\n\n实际图内核现由同源 Verus 实现类型比较、两端并集及来源、精确名称和槽位索引、FIFO 首次发现与最短前驱、稀疏前驱树、有限原因链、传播行投影及有序原因集合。`graph::closure` 直接消费这些结果；原因集合的成员、新增／重复、长度、克隆和归一化均保全完整字节身份。逐 seed 传播使用流式状态，成功一步恰消费同一位置的完整 seed 与拓扑根，只有全部位置消费后才结束，重复终态保持位置；传播行与前驱对应同一根。真实遍历记录的选测结果恰为全部 test-execution 边目标，按完整 UTF-8 字节严格排序并去重，其他边类型不选测试。两处诊断的 seed-ID 查找按完整字节借用输入首个匹配记录，无匹配时返回 None，保全同一记录的全部字段。节点／边与原因关联、完整原因合并、seed-ID 生产及关联完整性、JSON／诊断适配、额外选测及完整 SPEC 对应仍待证明，范围见 [Verus 实施说明](docs/verus.md)。\n\n",
-      "origin": [
-        566,
-        595
-      ]
-    },
-    {
-      "id": "judge-filemap/scenario-001",
-      "title": "已登记源码修改选测",
+      "id": "judge-filemap/changed-edges",
+      "title": "将依赖边变化纳入影响范围",
+      "behavior": "测试依赖边发生新增、改向或删除时，以变化记录及相关端点启动两端闭包。",
+      "acceptance": [
+        "只删除一条测试边且不改源码，影响报告仍显示被删除的基线关系和候选剩余关系。"
+      ],
       "requires": [
-        "judge-filemap/issue-19"
-      ],
-      "text": "| 已登记源码 M，有显式测试边 | 仅闭包所选项目/测试执行，记录 DELTA 因果 |\n",
-      "origin": [
-        1116,
-        1116
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
-        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45607290088/artifacts/15017593791",
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161490655"
-      ]
-    },
-    {
-      "id": "judge-filemap/scenario-004",
-      "title": "删除文件用基线边／成本",
-      "requires": [
-        "judge-filemap/issue-19",
-        "judge-cost/issue-12"
-      ],
-      "text": "| D 文件且 candidate 删除其 FILEMAP 行 | base 边仍保留；选择旧消费者测试和旧成本 |\n",
-      "origin": [
-        1119,
-        1119
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
-        "https://github.com/chrono-harness/chrono-harness-judge-cost/issues/12",
-        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45609177548/artifacts/15019342521",
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161817404"
-      ]
-    },
-    {
-      "id": "judge-filemap/scenario-005",
-      "title": "改名按 D+A",
-      "requires": [
-        "judge-filemap/issue-19"
-      ],
-      "text": "| 同内容 rename old→new | D+A；检查两端登记，不依赖相似度 |\n",
-      "origin": [
-        1120,
-        1120
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
-        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45609177548/artifacts/15019611617",
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161817404"
-      ]
-    },
-    {
-      "id": "judge-filemap/scenario-006",
-      "title": "改／删边作为起点",
-      "requires": [
-        "judge-filemap/issue-19"
-      ],
-      "text": "| 只改测试依赖边或删除边 | 变更记录成为种子，保留登记图的旧/新影响并集 |\n",
-      "origin": [
-        1121,
-        1121
+        "judge-filemap/impact-result-witnesses"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
@@ -93,15 +19,25 @@
       ]
     },
     {
-      "id": "judge-filemap/scenario-012",
-      "title": "README 不全测",
-      "requires": [
-        "judge-filemap/issue-19"
+      "id": "judge-filemap/delta-impact-closure",
+      "title": "计算两端登记的变更影响",
+      "behavior": "按路径字节序比较固定树的模式、对象类型及 blob 身份，生成 A、M、D。将文件、变更记录和边的两个端点作为起点，在两端显式边的并集上计算有限闭包。",
+      "acceptance": [
+        "二进制文件与只改模式的文件也进入 DELTA。相同内容改名产生旧路径 D 和新路径 A。",
+        "为每个到达节点保留触发种子、前驱、边类型与所属端点。仅实际 test-execution 目标形成测试义务。必需输入缺失或非局部影响未说明时报 E_EVIDENCE_UNRESOLVED。"
       ],
-      "text": "| 只改 README，未登记测试执行边 | 不启动所有项目测试；登记判官仍只判该 DELTA |\n",
-      "origin": [
-        1127,
-        1127
+      "details": "采用 Git 无重命名检测的 NUL 分隔输出或等价的树接口。每个路径的两端 TreeEntry 比较 mode、OID 与对象类型，用稳定的路径字节顺序产生 DELTA。对全部登记与字段依赖用基线、候选图的并集传播，记录每个原因和端点来源。文件行、节点、成本模型和所有者登记变化也要纳入，不能只对已改变的源码路径遍历。已经移除的必需测试保留 retired_tests 和旧成本。有限图上的环可以遍历，测试执行计划的环由路由判官处理。",
+      "requires": []
+    },
+    {
+      "id": "judge-filemap/documentation-delta",
+      "title": "按文档的实际登记选测",
+      "behavior": "单独修改 README 时按该文档的已登记依赖计算影响。",
+      "acceptance": [
+        "README 没有测试执行边时，不启动全体项目测试，登记判官仍检查本次 DELTA。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
@@ -110,16 +46,15 @@
       ]
     },
     {
-      "id": "judge-filemap/scenario-033",
-      "title": "无 DELTA",
-      "requires": [
-        "judge-filemap/issue-19",
-        "ci/issue-11"
+      "id": "judge-filemap/empty-delta",
+      "title": "处理空变更",
+      "behavior": "两端在本次登记范围内相同时返回空的变更集合，继续核验适用的分支条件和输入。",
+      "acceptance": [
+        "报告为 delta=[]，无变更导致的历史重判。分支超限或输入错误仍按其合同报告。"
       ],
-      "text": "| 无 DELTA | 报告 delta=[]，不裁决历史；输入/分支条件仍检查 |\n",
-      "origin": [
-        1148,
-        1148
+      "requires": [
+        "judge-filemap/impact-result-witnesses",
+        "ci/github-job-acceptance"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
@@ -129,42 +64,103 @@
       ]
     },
     {
-      "id": "judge-filemap/scenario-062",
-      "title": "循环／共享前置／菱形／类型边",
-      "requires": [
-        "judge-filemap/issue-19"
+      "id": "judge-filemap/impact-result-witnesses",
+      "title": "核对公开选测结果及见证",
+      "behavior": "独立预期应覆盖从 DELTA 种子到公共 reached、前驱和 test-execution 结果的实际投影。",
+      "acceptance": [
+        "分别改变文件、记录字段及边的端点，公共输出能区分各自原因。只在基线存在的测试可作为退役义务回读。"
       ],
-      "text": "| 登记图含循环、共享前置、菱形依赖和不同边类型 | 有限影响闭包保留原边、全部种子和路径见证；只有 test-execution 边选测；执行 DAG 另由现役 routes 检查 |\n",
-      "origin": [
-        1177,
-        1177
+      "requires": [
+        "judge-filemap/delta-impact-closure",
+        "judge-filemap/incremental-preservation"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19"
+      ]
+    },
+    {
+      "id": "judge-filemap/incremental-preservation",
+      "title": "核对增量选测的适用条件",
+      "behavior": "变更之外的判定可沿用，前提是两端实际读取的输入已完整登记且谓词具有局部性。程序应在固定实例上把有限图的证明前提、输入映射和可观察输出对应起来。",
+      "acceptance": [
+        "新增、删除和改向登记边都将相关端点纳入种子，删除的测试归属和成本可从基线追溯。",
+        "只有配对或测试记录、没有 test-execution 边时不会选测。可达结果必须是包含种子并对后继闭合的最小集合。"
+      ],
+      "details": "适用前提是两端实际输入完整、依赖完整且每个谓词由其已登记输入决定。最小后继闭包可证明图上的覆盖关系，程序仍要从实际 DELTA 生成种子、保留最初入边以及变更和删除的影响。独立预期分别核新增或删除文件记录、边改向、测试配对变化和只在基线存在的测试边。应能把每项 selected 或 retired 回查到 test-execution 原边及具体起点。数学模型、编译接口、外部输入与实际运行分别列明证据。",
+      "requires": []
+    },
+    {
+      "id": "judge-filemap/preserve-deleted-consumers",
+      "title": "核对删除路径的旧消费者",
+      "behavior": "候选删除文件及其登记时，从固定基线保留旧影响边、测试义务和成本。",
+      "acceptance": [
+        "在候选中查不到该路径时，报告仍能从原文件追到旧消费者、测试和旧成本引用。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses",
+        "judge-cost/cost-record-provenance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-judge-cost/issues/12",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45609177548/artifacts/15019342521",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161817404"
+      ]
+    },
+    {
+      "id": "judge-filemap/rename-delta",
+      "title": "分别核对改名的旧路径和新路径",
+      "behavior": "将重命名解释成删除旧路径、增加新路径，使用两端各自的归属和依赖作判定。",
+      "acceptance": [
+        "原字节完全相同的改名也产生 D 与 A，旧测试义务和新登记均可追踪。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45609177548/artifacts/15019611617",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161817404"
+      ]
+    },
+    {
+      "id": "judge-filemap/select-dependent-tests",
+      "title": "按源码变化选择测试",
+      "behavior": "已登记源码发生修改时，沿显式边计算本次影响，只执行由闭包选中的项目或测试。",
+      "acceptance": [
+        "给一个已修改文件连接一条测试边，报告包含对应测试、文件变化及选中路径；与变化无关的测试不进入计划。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45607290088/artifacts/15017593791",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161490655"
+      ]
+    },
+    {
+      "id": "judge-filemap/traversal-provenance",
+      "title": "证明遍历结果的来源集合",
+      "behavior": "实际遍历向每条出边归并到达该边的种子 ID，并把同一身份的重复观察去重。",
+      "acceptance": [
+        "键集合恰为已有键与本次出边键的并集。只有实际能到达某边的起点出现在它的原因集合。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "judge-filemap/typed-graph-traversal",
+      "title": "追溯环、菱形和共享依赖",
+      "behavior": "遍历有限影响图时保留每个可达节点的全部起点和原有类型边，按端点及前驱给出见证。执行计划交由 routes 独立检查无环性。",
+      "acceptance": [
+        "环会终止。菱形汇合处保留两个可达来源，非 test-execution 边不单独增加测试义务。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7162885317"
-      ]
-    },
-    {
-      "id": "judge-filemap/section-traversal-proof",
-      "title": "影响闭包的原因归并",
-      "requires": [],
-      "text": "实际遍历边的原因归并使用同源 Verus：键集合恰为原键与本次出边的并集，\n每个完整有类型边只增加本次实际起点 ID；重复槽位／ID 不增加成员，无关边保留原原因序列，循环终止。\n节点原因、完整关联与外层组合仍待证明。\n",
-      "origin": [
-        1472,
-        1474
-      ]
-    },
-    {
-      "id": "judge-filemap/issue-19",
-      "title": "补齐 DELTA 种子、原因和对外选测结果的形式对应",
-      "requires": [
-        "judge-filemap/section-5",
-        "judge-filemap/section-5-1"
-      ],
-      "text": "补齐 DELTA 种子、原因和对外选测结果的形式对应",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
       ]
     }
   ],
