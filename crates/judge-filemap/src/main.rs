@@ -41,8 +41,19 @@ fn main() -> std::process::ExitCode {
     let name = arguments.first().and_then(|name| name.to_str());
     let op = operation(name, arguments.len());
     if matches!(op, Operation::Version) {
-        println!("chrono-judge-filemap {}", env!("CARGO_PKG_VERSION"));
-        return 0.into();
+        let mut output = std::io::stdout().lock();
+        let result = writeln!(output, "chrono-judge-filemap {}", env!("CARGO_PKG_VERSION"))
+            .and_then(|()| output.flush());
+        return match result {
+            Ok(()) => 0.into(),
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "failed to write version to stdout: {error}"
+                );
+                2.into()
+            }
+        };
     }
     if !matches!(op, Operation::Judge | Operation::Prepare) {
         if arguments.len() != 1 {
