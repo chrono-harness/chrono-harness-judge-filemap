@@ -57,6 +57,11 @@ pub fn installed_config() -> (s: &'static str) {
     include_str!("../../.config/mise/conf.d/selected-chrono-harness.toml")
 }
 
+/// The deployed CI bootstrap is an input to the host checks.
+pub fn deployed_ci_installer() -> (source: &'static str) {
+    include_str!("install.sh")
+}
+
 pub fn deployed_tool_installer() -> (source: &'static str) {
     include_str!("../install-tools.sh")
 }
@@ -94,6 +99,19 @@ pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
 mod native {
     use super::*;
     use serde_yaml::Value;
+
+    #[test]
+    fn hosted_installer_consumes_the_fixed_component_executables() {
+        let source = deployed_ci_installer();
+        assert!(source.contains(r#"chrono-ci) executable=${CHRONO_CI_EXECUTABLE:?"#));
+        assert!(source.contains(
+            r#"chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?"#
+        ));
+        assert!(
+            source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
+        );
+        assert!(source.contains(r#"ln -sfn "$executable" ".chrono-harness/bin/$tool""#));
+    }
 
     #[test]
     fn deployed_tool_installer_matches_the_selected_template() {
@@ -242,7 +260,9 @@ mod native {
             };
             let sha = reference.strip_suffix('\n')?;
             if sha.len() != 40
-                || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || !sha
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 || sha.bytes().all(|b| b == b'0')
                 || used.is_some_and(|other| other != sha)
             {
@@ -259,10 +279,20 @@ mod native {
     fn release_verifier_requires_one_pinned_revision() {
         let (_, workflow) = deployed_roadmap();
         let prefix = "        uses: chrono-harness/chrono-harness-host-release@";
-        let original = workflow.lines().find_map(|line| line.strip_prefix(prefix)).unwrap();
-        let alternative = if original.starts_with('a') { "b".repeat(40) } else { "a".repeat(40) };
+        let original = workflow
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap();
+        let alternative = if original.starts_with('a') {
+            "b".repeat(40)
+        } else {
+            "a".repeat(40)
+        };
         let all = workflow.replace(original, &alternative);
-        assert_eq!(pinned_release_verifier(workflow), pinned_release_verifier(&all));
+        assert_eq!(
+            pinned_release_verifier(workflow),
+            pinned_release_verifier(&all)
+        );
         let one = workflow.replacen(original, &alternative, 1);
         assert!(pinned_release_verifier(&one).is_none());
         assert!(pinned_release_verifier(&workflow.replace(original, "stable")).is_none());
