@@ -1,0 +1,6 @@
+[tools."http:chrono-judge-filemap"]
+version = "0.1.13"
+bin = "chrono-judge-filemap"
+[tools."http:chrono-judge-filemap".platforms]
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-filemap/releases/download/v0.1.13/chrono-judge-filemap-linux-x86_64", checksum = "sha256:10159e56f7132ca098574fcf5fed1a06071fb5059ff31d2a3d442e31e7c9ad7d" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-filemap/releases/download/v0.1.13/chrono-judge-filemap-macos-aarch64", checksum = "sha256:f28341ccbf2b605dd90818e061e6022904e0f4b1154dfb950729f8a88ac6bc30" }
