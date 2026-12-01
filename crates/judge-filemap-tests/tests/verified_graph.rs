@@ -429,6 +429,35 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn version_reports_stdout_write_failure() {
+    use std::process::Command;
+
+    let manifest: toml::Value =
+        toml::from_str(include_str!("../../judge-filemap/Cargo.toml")).unwrap();
+    let package_version = manifest["package"]["version"].as_str().unwrap();
+    let runner = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"));
+    let mut command = Command::new(runner.with_file_name("chrono-judge-filemap"));
+    command.arg("--version");
+
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        format!("chrono-judge-filemap {package_version}\n").as_bytes()
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = command.stdout(writer).output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(stderr.contains("Broken pipe"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn cost_preparation_binds_prior_impacts_and_registration_reply() {
     use serde_json::json;
     use std::{collections::BTreeMap, fs};
