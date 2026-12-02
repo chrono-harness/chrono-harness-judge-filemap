@@ -49,6 +49,13 @@ pub fn registry_reference(side: &str, prefix: &str, pointer: &str) -> (out: Stri
     "/registries/".to_owned().concat(side).concat(prefix).concat(pointer)
 }
 
+/// Wire registry references are resolved against the original root document.
+pub fn root_pointer<'a>(root: &str, source: &str, converted: bool, row_pointer: &'a str) -> (out: &'a str)
+    ensures out@ == if converted || root@ != source@ { ""@ } else { row_pointer@ },
+{
+    if converted || !equal_text(root, source) { "" } else { row_pointer }
+}
+
 pub fn record_reference(rank: u8, path: &str, side: &str, pointer: &str) -> (out: String)
     ensures out@ == if rank == 3 { path@ } else { "/registries/"@ + side@ + ""@ + pointer@ },
 {

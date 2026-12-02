@@ -141,6 +141,94 @@ mod support_classification;
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests() {
+    let run = |base, candidate| {
+        chrono_judge_filemap::produce(
+            &support::views(base, candidate),
+            &[],
+            support_classification::reply(&[]),
+        )
+    };
+    let id = "/records/filemap/files/src.bin";
+    let (impact, findings) = run("fragment", "moved_fragment");
+    assert!(findings.is_empty(), "{findings:?}");
+    let pair = serde_json::to_value(&impact.records[id]).unwrap();
+    assert_eq!(
+        pair["base"]["path"],
+        ".chrono-harness/filemap.template.json"
+    );
+    assert_eq!(pair["base"]["source_pointer"], "/files/4");
+    assert_eq!(
+        pair["candidate"]["path"],
+        ".chrono-harness/filemap.project.json"
+    );
+    assert_eq!(pair["candidate"]["source_pointer"], "/files/0");
+    assert_eq!(
+        impact
+            .changes
+            .iter()
+            .find(|c| c.record == id)
+            .unwrap()
+            .fields,
+        ["/$registry_path"]
+    );
+    assert_eq!(impact.tests, ["test:t"]);
+
+    let (impact, findings) = run("fragment", "reordered_fragment");
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(impact.changes.is_empty());
+    assert!(impact.tests.is_empty());
+
+    let (impact, findings) = run("standard", "fragment");
+    assert!(findings.is_empty(), "{findings:?}");
+    let flat = serde_json::to_value(&impact.records[id].base).unwrap();
+    assert_eq!(flat["path"], support::FM);
+    assert!(flat.get("source_pointer").is_none());
+    assert_eq!(impact.tests, ["test:t"]);
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn fragment_findings_cite_a_changed_source_or_its_fixed_root() {
+    let source = ".chrono-harness/filemap.template.json";
+    for changes in [vec![], vec![support::delta(source)]] {
+        let (impact, findings) = chrono_judge_filemap::produce(
+            &support::views("fragment_wrong_type", "changed_fragment_row"),
+            &changes,
+            support_classification::reply(
+                &changes
+                    .iter()
+                    .map(|change| change.path.as_str())
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        let changed = impact
+            .changes
+            .iter()
+            .find(|c| c.record == "/records/filemap/files/src.bin")
+            .unwrap();
+        assert_eq!(changed.fields, ["/cost"]);
+        let references: Vec<_> = findings
+            .iter()
+            .filter(|f| f.code == "E_EDGE_TYPE")
+            .map(|f| f.delta_refs.as_slice())
+            .collect();
+        if changes.is_empty() {
+            assert_eq!(
+                references,
+                [
+                    ["/registries/base/filemap"],
+                    ["/registries/candidate/filemap"]
+                ]
+            );
+        } else {
+            assert_eq!(references, [[source], [source]]);
+        }
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn cost_inventory_moves_only_the_explicitly_reassigned_test() {
     use chrono_judge_filemap::produce;
     let views = support::views("measured_cost", "new_cost");
@@ -1152,6 +1240,17 @@ fn findings_choose_original_side_then_exact_record() {
     expect(matches!(record_source(Some((10u8,2)),Some((20u8,2)),true), Some((10u8,2u8))));
     expect(matches!(record_source(Some((10u8,2)),Some((20u8,2)),false), Some((20u8,2u8))));
     expect(matches!(record_source(Some((10u8,1)),None,false), Some((10u8,1u8))));
+    let root = root_pointer("root", "root", false, "/files/4");
+    let fragment = root_pointer("root", "fragment", false, "/files/4");
+    let converted = root_pointer("root", "root", true, "/files/4");
+    proof {
+        reveal_strlit("root"); reveal_strlit("fragment");
+        assert("root"@.len() != "fragment"@.len());
+        assert("root"@ != "fragment"@);
+    }
+    expect(policy::compare_bytes(root.as_bytes(), "/files/4".as_bytes()) == 0);
+    expect(policy::equal_text(fragment, ""));
+    expect(policy::equal_text(converted, ""));
     let delta = record_reference(3, "file", "base", "/0");
     let old = record_reference(2, "file", "base", "/0");
     let current = workflow_reference("candidate", "/2", Some(2), 2);

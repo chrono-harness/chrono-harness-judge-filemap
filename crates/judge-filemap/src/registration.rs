@@ -88,11 +88,20 @@ pub struct NodeView {
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(Deserialize)]
+pub struct FileOrigin {
+    pub path: String,
+    pub pointer: String,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Deserialize)]
 pub struct Endpoint {
     pub config: Value,
     pub effective_config_path: String,
     pub projects: Value,
     pub filemap: Value,
+    #[serde(default)]
+    pub file_origins: BTreeMap<String, FileOrigin>,
     pub judges: Value,
     pub workflow: Value,
     pub original_schemas: BTreeMap<String, (String, u64)>,
