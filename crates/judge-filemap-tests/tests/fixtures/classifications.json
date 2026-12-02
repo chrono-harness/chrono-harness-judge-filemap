@@ -14,7 +14,7 @@
   },
   {
     "paths": [
-      ".chrono-harness/filemap/template.json"
+      ".chrono-harness/filemap.template.json"
     ],
     "reply": {
       "Ok": {
@@ -24,11 +24,11 @@
           {
             "after_surface": "product",
             "before_surface": "product",
-            "path": ".chrono-harness/filemap/template.json"
+            "path": ".chrono-harness/filemap.template.json"
           }
         ],
         "product_paths": [
-          ".chrono-harness/filemap/template.json"
+          ".chrono-harness/filemap.template.json"
         ],
         "requires_acknowledgement": false,
         "rule_paths": []

@@ -155,12 +155,12 @@ fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests(
     let pair = serde_json::to_value(&impact.records[id]).unwrap();
     assert_eq!(
         pair["base"]["path"],
-        ".chrono-harness/filemap/template.json"
+        ".chrono-harness/filemap.template.json"
     );
     assert_eq!(pair["base"]["source_pointer"], "/files/4");
     assert_eq!(
         pair["candidate"]["path"],
-        ".chrono-harness/filemap/host.json"
+        ".chrono-harness/filemap.project.json"
     );
     assert_eq!(pair["candidate"]["source_pointer"], "/files/0");
     assert_eq!(
@@ -190,7 +190,7 @@ fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests(
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
 fn fragment_findings_cite_a_changed_source_or_its_fixed_root() {
-    let source = ".chrono-harness/filemap/template.json";
+    let source = ".chrono-harness/filemap.template.json";
     for changes in [vec![], vec![support::delta(source)]] {
         let (impact, findings) = chrono_judge_filemap::produce(
             &support::views("fragment_wrong_type", "changed_fragment_row"),

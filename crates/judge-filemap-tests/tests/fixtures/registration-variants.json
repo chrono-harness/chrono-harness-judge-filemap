@@ -2,13 +2,13 @@
   "fragment": {
     "from": "standard",
     "patch": [
-      {"op": "add", "path": "/file_origins", "value": {"src.bin": {"path": ".chrono-harness/filemap/template.json", "pointer": "/files/4"}}}
+      {"op": "add", "path": "/file_origins", "value": {"src.bin": {"path": ".chrono-harness/filemap.template.json", "pointer": "/files/4"}}}
     ]
   },
   "moved_fragment": {
     "from": "fragment",
     "patch": [
-      {"op": "replace", "path": "/file_origins/src.bin", "value": {"path": ".chrono-harness/filemap/host.json", "pointer": "/files/0"}}
+      {"op": "replace", "path": "/file_origins/src.bin", "value": {"path": ".chrono-harness/filemap.project.json", "pointer": "/files/0"}}
     ]
   },
   "reordered_fragment": {
