@@ -1245,7 +1245,8 @@ fn findings_choose_original_side_then_exact_record() {
     let converted = root_pointer("root", "root", true, "/files/4");
     proof { reveal_strlit("root"); reveal_strlit("fragment"); }
     expect(policy::compare_bytes(root.as_bytes(), "/files/4".as_bytes()) == 0);
-    expect(fragment.len() == 0 && converted.len() == 0);
+    expect(policy::equal_text(fragment, ""));
+    expect(policy::equal_text(converted, ""));
     let delta = record_reference(3, "file", "base", "/0");
     let old = record_reference(2, "file", "base", "/0");
     let current = workflow_reference("candidate", "/2", Some(2), 2);
