@@ -18,6 +18,10 @@
 
 FILEMAP 的端点查询、调度和收集从 PATH 调用固定发行的 `chrono-judge-registration impact-views-v1`。FILEMAP 在两个提交上取得登记原文，登记工具按公开协议返回节点定义、测试归属和解释后的登记。FILEMAP 据此计算闭包和测试选择。只查询 `impact-summary` 或 `closure-v1` 时可单独使用 FILEMAP。
 
+对于分片 FILEMAP，影响报告的 `records` 为每个文件行保留各端点的源文件 `path` 和登记判官提供的原文 JSON Pointer `source_pointer`。同一行跨源文件迁移会产生 `/$registry_path` 变更，按两端登记选测。只改变行号不会触发测试。若源分片在 DELTA 中，发现项可以引用该路径。源分片在 DELTA 外时，发现项引用该端点的 FILEMAP 根文档，行定位见影响记录。
+
+For a split FILEMAP, each endpoint's impact record carries the source file in `path` and the registration judge's original JSON Pointer in `source_pointer`. Moving a row across files produces a `/$registry_path` change and selects tests using both endpoints' declarations. Reordering rows in the same file preserves the selection. Findings can cite a changed fragment directly. For a fragment outside the delta, the finding cites the endpoint's FILEMAP root and the impact record locates the original row.
+
 测试从 `tests/fixtures/registration-standard.json` 读取公开响应的端点样例，`registration-variants.json` 按命名场景用 JSON Patch 保存相对改动。两份文件位于 `crates/judge-filemap-tests/` 下，供影响分析与命令边界测试离线使用。
 
 完整调度重新打开 Git 读取器时，FILEMAP 将已观察的继承环境传给 registration。未设置的变量和配置排除的凭据保持缺席。配置中的字面值由读取器从各端点的配置解析。

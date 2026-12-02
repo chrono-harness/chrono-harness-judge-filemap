@@ -1152,6 +1152,12 @@ fn findings_choose_original_side_then_exact_record() {
     expect(matches!(record_source(Some((10u8,2)),Some((20u8,2)),true), Some((10u8,2u8))));
     expect(matches!(record_source(Some((10u8,2)),Some((20u8,2)),false), Some((20u8,2u8))));
     expect(matches!(record_source(Some((10u8,1)),None,false), Some((10u8,1u8))));
+    let root = root_pointer("root", "root", false, "/files/4");
+    let fragment = root_pointer("root", "fragment", false, "/files/4");
+    let converted = root_pointer("root", "root", true, "/files/4");
+    proof { reveal_strlit("root"); reveal_strlit("fragment"); }
+    expect(policy::compare_bytes(root.as_bytes(), "/files/4".as_bytes()) == 0);
+    expect(fragment.len() == 0 && converted.len() == 0);
     let delta = record_reference(3, "file", "base", "/0");
     let old = record_reference(2, "file", "base", "/0");
     let current = workflow_reference("candidate", "/2", Some(2), 2);

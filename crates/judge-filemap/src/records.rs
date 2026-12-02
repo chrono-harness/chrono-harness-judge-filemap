@@ -166,6 +166,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(verus_keep_ghost))]
 pub struct Record {
     pub path: String,
+    /// JSON Pointer within the original source when registration supplies a row locator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_pointer: Option<String>,
     pub targets: BTreeSet<String>,
     pub value: Value,
 }
@@ -326,17 +329,26 @@ pub fn inventory(
     ] {
         let converted = value["schema_version"].as_u64() != Some(r.original_schemas()[scope].1);
         let mut add = |collection: &str, key: &str, pointer: String, entry: &Value, targets| {
+            let origin = match (scope, collection) {
+                ("filemap", "files") => r.file_origins.get(key),
+                _ => None,
+            };
+            let (source, local_pointer) = origin.map_or((path, pointer.as_str()), |origin| {
+                (origin.path.as_str(), origin.pointer.as_str())
+            });
+            let root_pointer = crate::verified_graph::finding_origin::root_pointer(
+                path,
+                source,
+                converted,
+                local_pointer,
+            );
             out.insert(
                 format!("/records/{scope}/{collection}/{}", escape(key)),
                 InputRecord {
-                    // Converted records may have no field at this location in the original.
-                    pointer: if converted {
-                        format!("/{scope}")
-                    } else {
-                        format!("/{scope}{pointer}")
-                    },
+                    pointer: format!("/{scope}{root_pointer}"),
                     record: Record {
-                        path: path.into(),
+                        path: source.into(),
+                        source_pointer: origin.map(|origin| origin.pointer.clone()),
                         targets,
                         value: normalize(entry, collection),
                     },

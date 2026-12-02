@@ -14,6 +14,29 @@
   },
   {
     "paths": [
+      ".chrono-harness/filemap/template.json"
+    ],
+    "reply": {
+      "Ok": {
+        "changes": [],
+        "mixed": false,
+        "product_changes": [
+          {
+            "after_surface": "product",
+            "before_surface": "product",
+            "path": ".chrono-harness/filemap/template.json"
+          }
+        ],
+        "product_paths": [
+          ".chrono-harness/filemap/template.json"
+        ],
+        "requires_acknowledgement": false,
+        "rule_paths": []
+      }
+    }
+  },
+  {
+    "paths": [
       ".chrono-harness/FILEMAP.json"
     ],
     "reply": {

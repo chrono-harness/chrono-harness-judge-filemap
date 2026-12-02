@@ -236,6 +236,76 @@ fn file_record_field_and_edge_add_delete_retarget_changes_seed_both_ends() {
     }
 }
 #[test]
+fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests() {
+    let id = "/records/filemap/files/src.bin";
+    let (impact, findings) = run("fragment", "moved_fragment", &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    let pair = serde_json::to_value(&impact.records[id]).unwrap();
+    assert_eq!(
+        pair["base"]["path"],
+        ".chrono-harness/filemap/template.json"
+    );
+    assert_eq!(pair["base"]["source_pointer"], "/files/4");
+    assert_eq!(
+        pair["candidate"]["path"],
+        ".chrono-harness/filemap/host.json"
+    );
+    assert_eq!(pair["candidate"]["source_pointer"], "/files/0");
+    assert_eq!(
+        impact
+            .changes
+            .iter()
+            .find(|c| c.record == id)
+            .unwrap()
+            .fields,
+        ["/$registry_path"]
+    );
+    assert_eq!(tests(&impact), ["test:t"]);
+
+    let (impact, findings) = run("fragment", "reordered_fragment", &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(impact.changes.is_empty());
+    assert!(tests(&impact).is_empty());
+
+    let (impact, findings) = run("standard", "fragment", &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    let flat = serde_json::to_value(&impact.records[id].base).unwrap();
+    assert_eq!(flat["path"], FM);
+    assert!(flat.get("source_pointer").is_none());
+    assert_eq!(tests(&impact), ["test:t"]);
+}
+
+#[test]
+fn fragment_findings_cite_a_changed_source_or_its_fixed_root() {
+    let source = ".chrono-harness/filemap/template.json";
+    for changes in [vec![], vec![delta(source)]] {
+        let (impact, findings) = run("fragment_wrong_type", "changed_fragment_row", &changes);
+        let changed = impact
+            .changes
+            .iter()
+            .find(|c| c.record == "/records/filemap/files/src.bin")
+            .unwrap();
+        assert_eq!(changed.fields, ["/cost"]);
+        let references: Vec<_> = findings
+            .iter()
+            .filter(|f| f.code == "E_EDGE_TYPE")
+            .map(|f| f.delta_refs.as_slice())
+            .collect();
+        if changes.is_empty() {
+            assert_eq!(
+                references,
+                [
+                    ["/registries/base/filemap"],
+                    ["/registries/candidate/filemap"]
+                ]
+            );
+        } else {
+            assert_eq!(references, [[source], [source]]);
+        }
+    }
+}
+
+#[test]
 fn equal_record_in_moved_registry_seeds_each_endpoint_target() {
     let mut endpoints = views("standard", "standard");
     let moved = ".chrono-harness/other-projects.json";

@@ -1,4 +1,34 @@
 {
+  "fragment": {
+    "from": "standard",
+    "patch": [
+      {"op": "add", "path": "/file_origins", "value": {"src.bin": {"path": ".chrono-harness/filemap/template.json", "pointer": "/files/4"}}}
+    ]
+  },
+  "moved_fragment": {
+    "from": "fragment",
+    "patch": [
+      {"op": "replace", "path": "/file_origins/src.bin", "value": {"path": ".chrono-harness/filemap/host.json", "pointer": "/files/0"}}
+    ]
+  },
+  "reordered_fragment": {
+    "from": "fragment",
+    "patch": [
+      {"op": "replace", "path": "/file_origins/src.bin/pointer", "value": "/files/1"}
+    ]
+  },
+  "fragment_wrong_type": {
+    "from": "fragment",
+    "patch": [
+      {"op": "replace", "path": "/filemap/project_edges/0/kind", "value": "compile"}
+    ]
+  },
+  "changed_fragment_row": {
+    "from": "fragment_wrong_type",
+    "patch": [
+      {"op": "replace", "path": "/filemap/files/0/cost", "value": "new-cost"}
+    ]
+  },
   "profile": {
     "from": "standard",
     "patch": [
