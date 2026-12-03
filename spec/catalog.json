@@ -155,16 +155,29 @@
       "title": "追溯环、菱形和共享依赖",
       "behavior": "遍历有限影响图时保留每个可达节点的全部起点和原有类型边，按端点及前驱给出见证。执行计划交由 routes 独立检查无环性。",
       "acceptance": [
-        "环会终止。菱形汇合处保留两个可达来源，非 test-execution 边不单独增加测试义务。"
+        "环会终止。菱形汇合处保留两个可达来源，非 test-execution 边不单独增加测试义务。",
+        "输入文件与读取它的文件均已登记时，runtime-input 关系保留读者路径，并继续选中读者下游的 test-execution 检查。项目分片同样参与传播。未登记读者和其他非法文件边在各受影响端点给出定位诊断。"
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7162885317"
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7162885317",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/125"
       ]
     }
   ],
-  "deliveries": []
+  "deliveries": [
+    {
+      "requirement": "judge-filemap/typed-graph-traversal",
+      "tag": "v0.1.16",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/125",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/47116967682"
+      ]
+    }
+  ]
 }
