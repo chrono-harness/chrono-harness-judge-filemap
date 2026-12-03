@@ -1,0 +1,56 @@
+name: Prepare FILEMAP 125 worktree evidence
+on:
+  push:
+    branches: [ci/125-file-reader-origin]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 4b04d0ee7020fed2c9e966ad1bccee8278fd5b14
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.chrono-harness/ci/fixed-components
+      - name: Install the registered tools in the owner checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          /bin/sh .chrono-harness/ci/install.sh
+      - name: Start the integration worktree at the upstream development commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/.chrono-harness/bin:$PATH"
+          git fetch --no-tags origin refs/heads/integration/125-file-reader-edges
+          test "$(git rev-parse FETCH_HEAD)" = 0ae62fb3cb6c068b86de67b52edcb451f1090020
+          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 125-file-reader-edges --path "$RUNNER_TEMP/file-reader"
+          cd "$RUNNER_TEMP/file-reader"
+          test "$(git rev-parse HEAD)" = 4b04d0ee7020fed2c9e966ad1bccee8278fd5b14
+          git merge --ff-only 0ae62fb3cb6c068b86de67b52edcb451f1090020
+      - name: Capture and check the canonical local candidate on Ubuntu
+        shell: bash
+        env:
+          CHRONO_CHECK_SOURCE: local
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/file-reader"
+          ./check.sh
+      - name: Export the native worktree origin
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/file-reader"
+          .chrono-harness/bin/chrono-ci worktree-origin --context .chrono-harness/state/local/context.json | tee "$RUNNER_TEMP/file-reader-origin.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: file-reader-origin
+          path: ${{ runner.temp }}/file-reader-origin.txt
+          if-no-files-found: error
+          retention-days: 1
