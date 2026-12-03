@@ -5,6 +5,28 @@
       {"op": "add", "path": "/file_origins", "value": {"src.bin": {"path": ".chrono-harness/filemap.template.json", "pointer": "/files/4"}}}
     ]
   },
+  "file_reader": {
+    "from": "standard",
+    "patch": [
+      {"op": "add", "path": "/file_origins", "value": {"doc.txt": {"path": ".chrono-harness/filemap.project.json", "pointer": "/files/0"}}},
+      {"op": "add", "path": "/filemap/files/1/edges/-", "value": {"kind": "runtime-input", "to": "file:src.bin"}},
+      {"op": "copy", "from": "/filemap/files/1", "path": "/nodes/file:doc.txt/definitions/0/value"}
+    ]
+  },
+  "missing_file_reader": {
+    "from": "file_reader",
+    "patch": [
+      {"op": "replace", "path": "/filemap/files/1/edges/0/to", "value": "file:missing"},
+      {"op": "copy", "from": "/filemap/files/1", "path": "/nodes/file:doc.txt/definitions/0/value"}
+    ]
+  },
+  "invalid_file_reader_kind": {
+    "from": "file_reader",
+    "patch": [
+      {"op": "replace", "path": "/filemap/files/1/edges/0/kind", "value": "compile"},
+      {"op": "copy", "from": "/filemap/files/1", "path": "/nodes/file:doc.txt/definitions/0/value"}
+    ]
+  },
   "moved_fragment": {
     "from": "fragment",
     "patch": [

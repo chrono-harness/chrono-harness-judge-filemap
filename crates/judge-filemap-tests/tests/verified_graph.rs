@@ -141,6 +141,61 @@ mod support_classification;
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn runtime_file_reader_selects_its_consumers_and_preserves_endpoint_diagnostics() {
+    use chrono_judge_filemap::graph::EdgeKind;
+    let run = |variant| {
+        chrono_judge_filemap::produce(
+            &support::views(variant, variant),
+            &[support::delta("doc.txt")],
+            support_classification::reply(&["doc.txt"]),
+        )
+    };
+    let (impact, findings) = run("file_reader");
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(impact.tests, ["test:t"]);
+    let seed = impact
+        .seed_causes
+        .iter()
+        .find(|s| s.node == "file:doc.txt")
+        .unwrap();
+    let witness = impact.closure.witness(&seed.id, "test:t").unwrap();
+    let edges: Vec<_> = witness
+        .iter()
+        .map(|e| (e.from.as_str(), e.kind, e.to.as_str()))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            ("file:doc.txt", EdgeKind::RuntimeInput, "file:src.bin"),
+            ("file:src.bin", EdgeKind::Compile, "project:p"),
+            ("project:p", EdgeKind::TestExecution, "test:t"),
+        ]
+    );
+    let row = &impact.records["/records/filemap/files/doc.txt"];
+    for record in [&row.base, &row.candidate] {
+        assert_eq!(
+            record.as_ref().unwrap().path,
+            ".chrono-harness/filemap.project.json"
+        );
+    }
+
+    for (variant, code, target) in [
+        ("missing_file_reader", "E_DANGLING_EDGE", "file:missing"),
+        ("invalid_file_reader_kind", "E_EDGE_TYPE", "file:src.bin"),
+    ] {
+        let (_, findings) = run(variant);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+        for (finding, endpoint) in findings.iter().zip(["base", "candidate"]) {
+            assert_eq!(finding.code, code);
+            assert!(finding.message.contains(endpoint), "{}", finding.message);
+            assert_eq!(finding.delta_refs, ["doc.txt"]);
+            assert!(finding.causes.iter().any(|cause| cause == target));
+        }
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests() {
     let run = |base, candidate| {
         chrono_judge_filemap::produce(
@@ -1633,6 +1688,8 @@ fn all_320_edge_type_combinations_match_the_independent_table() {
             && (32u8 & 16u8) == 0u8 && (32u8 & 32u8) == 32u8 && (32u8 & 64u8) == 0u8 && (32u8 & 128u8) == 0u8) by(bit_vector);
         assert((38u8 & 1u8) == 0u8 && (38u8 & 2u8) == 2u8 && (38u8 & 4u8) == 4u8 && (38u8 & 8u8) == 0u8
             && (38u8 & 16u8) == 0u8 && (38u8 & 32u8) == 32u8 && (38u8 & 64u8) == 0u8 && (38u8 & 128u8) == 0u8) by(bit_vector);
+        assert((39u8 & 1u8) == 1u8 && (39u8 & 2u8) == 2u8 && (39u8 & 4u8) == 4u8 && (39u8 & 8u8) == 0u8
+            && (39u8 & 16u8) == 0u8 && (39u8 & 32u8) == 32u8 && (39u8 & 64u8) == 0u8 && (39u8 & 128u8) == 0u8) by(bit_vector);
     }
     check_type_row(Compile, File, 2);
     check_type_row(Compile, Project, 2);
@@ -1650,7 +1707,7 @@ fn all_320_edge_type_combinations_match_the_independent_table() {
     check_type_row(BuildInput, Judge, 0);
     check_type_row(BuildInput, Resource, 6);
     check_type_row(BuildInput, Resource, 6);
-    check_type_row(RuntimeInput, File, 38);
+    check_type_row(RuntimeInput, File, 39);
     check_type_row(RuntimeInput, Project, 38);
     check_type_row(RuntimeInput, Script, 38);
     check_type_row(RuntimeInput, Resource, 38);
