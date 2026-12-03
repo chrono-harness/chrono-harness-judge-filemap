@@ -1,4 +1,4 @@
-name: Prepare FILEMAP 125 worktree evidence
+name: Prepare FILEMAP 129 worktree evidence
 on:
   push:
     branches: [ci/125-file-reader-origin]
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 4b04d0ee7020fed2c9e966ad1bccee8278fd5b14
+          ref: 863709df38b8abb5df317664e856dd8fd814b0b6
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.chrono-harness/ci/fixed-components
@@ -29,12 +29,12 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/.chrono-harness/bin:$PATH"
-          git fetch --no-tags origin refs/heads/ci/125-file-reader-prepared-candidate
-          test "$(git rev-parse FETCH_HEAD)" = e260d806a628f99049fa4bafb33ba4f7fc165aa9
-          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 125-file-reader-edges --path "$RUNNER_TEMP/file-reader"
+          git fetch --no-tags origin refs/heads/integration/129-unit-membership
+          test "$(git rev-parse FETCH_HEAD)" = 2142290edbd7ddb30f1fd2df310f157171f7d165
+          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 129-unit-membership --path "$RUNNER_TEMP/file-reader"
           cd "$RUNNER_TEMP/file-reader"
-          test "$(git rev-parse HEAD)" = 4b04d0ee7020fed2c9e966ad1bccee8278fd5b14
-          git merge --ff-only e260d806a628f99049fa4bafb33ba4f7fc165aa9
+          test "$(git rev-parse HEAD)" = 863709df38b8abb5df317664e856dd8fd814b0b6
+          git merge --ff-only 2142290edbd7ddb30f1fd2df310f157171f7d165
       - name: Capture and check the canonical local candidate on Ubuntu
         shell: bash
         env:
