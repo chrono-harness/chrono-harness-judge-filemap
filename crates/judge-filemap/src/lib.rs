@@ -125,6 +125,9 @@ pub struct Impact {
     pub schema: String,
     pub workflow: Value,
     pub delta: Vec<Delta>,
+    /// All declaration records, node definitions and union edges before scoped selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_sha256: Option<String>,
     pub records: BTreeMap<String, RecordPair>,
     pub changes: Vec<Change>,
     pub nodes: BTreeMap<String, NodePair>,
@@ -139,6 +142,37 @@ pub struct Impact {
     pub historical_ambiguities: Vec<NodeAmbiguity>,
     pub limits: Vec<String>,
 }
+/// Keep the witnesses a unit acts on. Offline collection repeats this operation
+/// against its fixed endpoints, including the digest of the complete inventory.
+#[cfg(not(verus_keep_ghost))]
+pub fn scope_impact(impact: &mut Impact) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let mut inventory = digest_io::IoWrapper(Sha256::new());
+    serde_json::to_writer(
+        &mut inventory,
+        &(&impact.records, &impact.nodes, &impact.edges),
+    )
+    .map_err(|error| error.to_string())?;
+    impact.inventory_sha256 = Some(hex::encode(inventory.0.finalize()));
+
+    let reached = &impact.closure.reached;
+    let changes: BTreeSet<_> = impact.changes.iter().map(|change| &change.record).collect();
+    impact.records.retain(|id, pair| {
+        changes.contains(id)
+            || pair
+                .base
+                .iter()
+                .chain(&pair.candidate)
+                .any(|record| record.targets.iter().any(|node| reached.contains_key(node)))
+    });
+    impact.nodes.retain(|node, _| reached.contains_key(node));
+    impact
+        .edges
+        .retain(|row| reached.contains_key(&row.edge.from));
+    Ok(())
+}
+
 /// Decode the complete public impact before projecting fields used by projects and costs.
 #[cfg(not(verus_keep_ghost))]
 pub fn impact_summary(input: impl std::io::Read) -> Result<Value, serde_json::Error> {
@@ -471,6 +505,7 @@ pub fn produce(
             schema: IMPACT_SCHEMA.into(),
             workflow,
             delta: delta.to_vec(),
+            inventory_sha256: None,
             records,
             changes,
             nodes,
@@ -659,7 +694,11 @@ fn produce_for_request(
     if let Some(error) = &views.environment_error {
         return Err(error.clone());
     }
-    Ok(produce(views, &req.delta, changes))
+    let (mut impact, findings) = produce(views, &req.delta, changes);
+    if req.scope.is_some() {
+        scope_impact(&mut impact)?;
+    }
+    Ok((impact, findings))
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
@@ -690,7 +729,9 @@ pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
                 "impact".into(),
                 serde_json::to_value(impact).map_err(|e| e.to_string())?,
             );
-            outputs.insert("registration_view".into(), view);
+            if let Some(view) = view {
+                outputs.insert("registration_view".into(), view);
+            }
             (status, findings)
         }
         Err(message) => {
@@ -723,7 +764,7 @@ fn evaluate(
     req: &Request,
     reader: &mut runtime::Reader,
     remote_facts: &mut Option<(usize, Option<Value>)>,
-) -> Result<(Impact, Vec<Finding>, Value), String> {
+) -> Result<(Impact, Vec<Finding>, Option<Value>), String> {
     let root = &req.candidate.root;
     verify_request_endpoints(req, reader)?;
     let reply = registration::read(
@@ -738,5 +779,11 @@ fn evaluate(
     let mut views = reply.views?;
     let view = registration::required_registration_view(views.registration_view.take())?;
     let (impact, findings) = produce_for_request(req, &views, reader)?;
-    Ok((impact, findings, view))
+    let forward = registration::forward_view(
+        req.raw["judge_id"].as_str(),
+        &req.raw["prior_results"],
+        views.candidate.judges(),
+        &view,
+    );
+    Ok((impact, findings, forward.then_some(view)))
 }
