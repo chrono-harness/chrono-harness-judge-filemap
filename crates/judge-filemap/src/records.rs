@@ -415,27 +415,26 @@ pub fn inventory(
                     // named plans at both endpoints.  A test alias alone is not an
                     // execution edge, so retain its registered producer identities.
                     for (unit, definition) in v["units"].as_object().into_iter().flatten() {
-                        let tests: Vec<_> = definition["tests"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .collect();
+                        let unit_pointer = format!("/execution_units/units/{}", escape(unit));
+                        let members = format!("unit_tests/{}", escape(unit));
+                        let mut settings = definition.clone();
+                        let tests = settings.as_object_mut().unwrap().remove("tests").unwrap();
                         let mut targets = BTreeSet::new();
-                        for test in tests {
-                            targets.extend(plan_targets(
+                        for (index, member) in tests.as_array().unwrap().iter().enumerate() {
+                            let test = member.as_str().unwrap();
+                            let owners =
+                                plan_targets(test, r.filemap()["execution_plans"].get(test), nodes);
+                            targets.extend(owners.iter().cloned());
+                            add(
+                                &members,
                                 test,
-                                r.filemap()["execution_plans"].get(test),
-                                nodes,
-                            ));
+                                format!("{unit_pointer}/tests/{index}"),
+                                member,
+                                owners,
+                            );
                         }
-                        add(
-                            "units",
-                            unit,
-                            format!("/execution_units/units/{}", escape(unit)),
-                            definition,
-                            targets,
-                        );
+                        // Unit-wide settings such as the report destination affect every member.
+                        add("units", unit, unit_pointer, &settings, targets);
                     }
                     for (operation, owners) in
                         v["shared_operations"].as_object().into_iter().flatten()
