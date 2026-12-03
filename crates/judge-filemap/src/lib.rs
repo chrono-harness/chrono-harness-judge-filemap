@@ -599,6 +599,50 @@ pub fn collection_tests(
 }
 
 #[cfg(not(verus_keep_ghost))]
+pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        request: Value,
+        native_request_id: String,
+        registration: NativeRegistration,
+    }
+    #[derive(Deserialize)]
+    struct NativeRegistration {
+        request_id: String,
+        commits: [String; 2],
+        impact_views: Views,
+    }
+    let query: Query = serde_json::from_reader(input).map_err(|error| error.to_string())?;
+    let req = Request::new(query.request)?;
+    if !request::collection_request_matches(
+        req.candidate.root == root,
+        req.scope.as_ref().and_then(|scope| scope["kind"].as_str()),
+    ) {
+        return Err("FILEMAP native impact requires this checkout and a collection scope".into());
+    }
+    let registration = query.registration;
+    if query.native_request_id.is_empty() || registration.request_id != query.native_request_id {
+        return Err("native registration request identity differs".into());
+    }
+    if !registration::reply_commits_match(
+        [&req.base.commit, &req.candidate.commit],
+        Some((&registration.commits[0], &registration.commits[1])),
+    ) {
+        return Err("native registration commit pair differs".into());
+    }
+    if registration.impact_views.environments.is_none() {
+        return Err("native registration environments are missing".into());
+    }
+    let mut reader = runtime::Reader::open(root, json!({"mode":"request","request":req.raw}))?;
+    verify_request_endpoints(&req, &mut reader)?;
+    let (impact, findings) = produce_for_request(&req, &registration.impact_views, &mut reader)?;
+    let facts = reader.observation()?;
+    reader.close()?;
+    Ok(json!({"impact":impact,"findings":findings,"git_facts":facts}))
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn produce_for_request(
     req: &Request,
     views: &Views,
