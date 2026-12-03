@@ -421,6 +421,36 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
         json!({"registration":"fixture"})
     );
     let plain = schedule(false).unwrap();
+
+    let endpoint = support::standard();
+    let native_reply = json!({
+        "request_id": "linux-filemap",
+        "commits": [base, candidate],
+        "impact_views": {
+            "base": endpoint, "candidate": endpoint, "repaired": [],
+            "environments": [{}, {}],
+        },
+    });
+    let native = |req: &Value, projection: &Value| {
+        chrono_judge_filemap::native_impact(
+            &root,
+            bytes(json!({"request":req,"native_request_id":"linux-filemap",
+                "registration":projection})).as_slice(),
+        )
+    };
+    assert_eq!(native(&request, &native_reply).unwrap()["impact"], evaluated["outputs"]["impact"]);
+    let mut bad_reply = native_reply.clone();
+    bad_reply["request_id"] = json!("other");
+    assert!(native(&request, &bad_reply).unwrap_err().contains("request identity"));
+    let mut bad_reply = native_reply.clone();
+    bad_reply["commits"][0] = json!(candidate);
+    assert!(native(&request, &bad_reply).unwrap_err().contains("commit pair"));
+    let mut bad_reply = native_reply.clone();
+    bad_reply["impact_views"].as_object_mut().unwrap().remove("environments");
+    assert!(native(&request, &bad_reply).unwrap_err().contains("environments"));
+    let mut bad_delta = request.clone();
+    bad_delta["delta"] = json!([]);
+    assert_eq!(native(&bad_delta, &native_reply).unwrap_err(), "DELTA differs from fixed endpoints");
     let scheduled = schedule(true).unwrap();
     let collected = collect(&request).unwrap();
     for result in [&plain, &scheduled, &collected] {
@@ -1076,6 +1106,7 @@ fn command_names_choose_the_public_consumer() {
     if !matches!(operation(Some("endpoint-tests"),1),Operation::Endpoint) { panic!(); }
     if !matches!(operation(Some("closure-v1"),1),Operation::Closure) { panic!(); }
     if !matches!(operation(Some("collection-tests-v1"),1),Operation::Collection) { panic!(); }
+    if !matches!(operation(Some("native-impact-v1"),1),Operation::NativeImpact) { panic!(); }
     if !matches!(operation(Some("cost-inputs-v1"),1),Operation::Prepare) { panic!(); }
     if !matches!(operation(None,1),Operation::Judge)
        || !matches!(operation(Some("--version"),2),Operation::Judge)

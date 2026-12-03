@@ -9,13 +9,13 @@ use super::equal_text;
 use chrono_judge_filemap::verified_graph::equal_text;
 
 verus! {
-pub enum Operation { Version, CostData, Evaluate, Summary, Endpoint, Closure, Collection, Prepare, Judge }
+pub enum Operation { Version, CostData, Evaluate, Summary, Endpoint, Closure, Collection, NativeImpact, Prepare, Judge }
 
 /// Unknown and non-UTF-8 words are passed to the public judge. Version accepts a sole argument.
 pub fn operation(first: Option<&str>, argc: usize) -> (op: Operation)
     ensures op == match first {
         None => Operation::Judge,
-        Some(name) => if argc == 1 && name@ == "--version"@ { Operation::Version } else if name@ == "cost-data-v1"@ { Operation::CostData } else if name@ == "evaluate-data-v1"@ { Operation::Evaluate } else if name@ == "impact-summary"@ { Operation::Summary } else if name@ == "endpoint-tests"@ { Operation::Endpoint } else if name@ == "closure-v1"@ { Operation::Closure } else if name@ == "collection-tests-v1"@ { Operation::Collection } else if name@ == "cost-inputs-v1"@ { Operation::Prepare } else { Operation::Judge },
+        Some(name) => if argc == 1 && name@ == "--version"@ { Operation::Version } else if name@ == "cost-data-v1"@ { Operation::CostData } else if name@ == "evaluate-data-v1"@ { Operation::Evaluate } else if name@ == "impact-summary"@ { Operation::Summary } else if name@ == "endpoint-tests"@ { Operation::Endpoint } else if name@ == "closure-v1"@ { Operation::Closure } else if name@ == "collection-tests-v1"@ { Operation::Collection } else if name@ == "native-impact-v1"@ { Operation::NativeImpact } else if name@ == "cost-inputs-v1"@ { Operation::Prepare } else { Operation::Judge },
     },
 {
     let name = match first { Some(name) => name, None => return Operation::Judge };
@@ -26,6 +26,7 @@ pub fn operation(first: Option<&str>, argc: usize) -> (op: Operation)
     else if equal_text(name, "endpoint-tests") { Operation::Endpoint }
     else if equal_text(name, "closure-v1") { Operation::Closure }
     else if equal_text(name, "collection-tests-v1") { Operation::Collection }
+    else if equal_text(name, "native-impact-v1") { Operation::NativeImpact }
     else if equal_text(name, "cost-inputs-v1") { Operation::Prepare }
     else { Operation::Judge }
 }
@@ -75,6 +76,9 @@ fn main() -> std::process::ExitCode {
             Operation::Collection => std::env::current_dir()
                 .map_err(|e| e.to_string())
                 .and_then(|root| chrono_judge_filemap::collection_tests(&root, input)),
+            Operation::NativeImpact => std::env::current_dir()
+                .map_err(|e| e.to_string())
+                .and_then(|root| chrono_judge_filemap::native_impact(&root, input)),
             Operation::Endpoint => std::env::current_dir()
                 .map_err(|e| e.to_string())
                 .and_then(|root| chrono_judge_filemap::endpoint_tests(&root, input)),

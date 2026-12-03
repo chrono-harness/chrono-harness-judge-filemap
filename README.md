@@ -12,6 +12,8 @@
 
 `closure-v1` 从 stdin 接收两个端点的边数组 `base`、`candidate`，起点数组 `seeds` 与布尔值 `reachable_only`。每条边有 `from`、`kind`、`to`，每个起点有 `id`、`node`、`reference`、`reason`。同一 ID 可以重复指向同一节点。一个 ID 指向两个不同节点时，两种查询模式都以状态 2 退出，在 stderr 报告 `E_SEED_ID_CONFLICT` 和冲突的两个节点。stdout 返回 `selected_tests`、`reached` 和带端点来源的 `edges`。选 true 时只返回从可达节点出发的边。选 false 时返回全部边及含前驱和遍历记录的 `closure`。这个查询可单独离线运行。
 
+跨平台汇总使用 `chrono-judge-filemap native-impact-v1` 重算原单元的完整影响。调用者传入当前集合的 `request`、原单元的 `native_request_id` 和 Registration 已验证的 `registration` 投影。投影包含 `request_id`、按基线与候选排列的 `commits` 和带原生环境的 `impact_views`。程序在当前检出核对固定树与完整 DELTA，使用该投影运行既有分类和影响计算，向 stdout 返回 `impact`、`findings`、`git_facts`。调用者核对 findings 和原单元的完整 impact。参数或输入错误以状态 2 退出。
+
 完整 CI 调度调用 `endpoint-tests` 时可传 `"scheduling":true`。FILEMAP 按调度规则解释两个端点，并额外返回 `reached`、`changed_paths` 与自己的 `git_facts`。`collection-tests-v1` 在宿主根目录接收 `request` 和可选的 `migration`。前者是绑定当前检出与 collect 范围的请求，后者包含登记要求的 `units` 和原始 `originals` 清单。收集时验证有效输入，返回 `tests`、`retired_tests`、`findings`、`reached` 与 `git_facts`。调用方须处理 error 级 findings。两种查询均从 stdin 读取 JSON，成功退出 0，失败退出 2 并向 stderr 写原因。
 
 正式评估与离线收集都先核对基线树、候选树和完整的有序 DELTA。登记回复必须保留两个原提交及适用的请求 ID。正式评估还需要登记视图。在评估、Git 观察或关闭同时失败时，正式判官按观察、关闭、评估的顺序返回首项错误，并保留已经取得的 Git 记录。错误首字段以 `E_SEMANTIC_` 开头时沿用该错误码，其余评估错误使用 `E_INPUT`。
