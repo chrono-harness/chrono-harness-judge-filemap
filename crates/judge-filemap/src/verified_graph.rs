@@ -436,6 +436,7 @@ pub open spec fn permitted_types(kind: EdgeKind, from: EndpointRole, to: Endpoin
     use EndpointRole::*;
     let source = from == File || from == Project || from == Script || from == Resource;
     match to {
+        File => kind == EdgeKind::RuntimeInput && from == File,
         Project => (kind == EdgeKind::Compile && (from == File || from == Project))
             || ((kind == EdgeKind::BuildInput || kind == EdgeKind::RuntimeInput) && source),
         Operation => kind == EdgeKind::RuntimeInput && from == Resource,
@@ -456,6 +457,7 @@ pub fn valid_node_roles(kind: EdgeKind, from: EndpointRole, to: EndpointRole) ->
         EdgeKind::Compile => matches!(from, File | Project) && matches!(to, Project),
         EdgeKind::BuildInput => source && matches!(to, Project | Script),
         EdgeKind::RuntimeInput => (source && matches!(to, Project | Script | Judge))
+            || (matches!(from, File) && matches!(to, File))
             || (matches!(from, Resource) && matches!(to, Operation)),
         EdgeKind::TestExecution => source && matches!(to, Test),
         EdgeKind::JudgeTrigger => source && !matches!(from, Script) && matches!(to, Judge),

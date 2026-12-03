@@ -1633,6 +1633,8 @@ fn all_320_edge_type_combinations_match_the_independent_table() {
             && (32u8 & 16u8) == 0u8 && (32u8 & 32u8) == 32u8 && (32u8 & 64u8) == 0u8 && (32u8 & 128u8) == 0u8) by(bit_vector);
         assert((38u8 & 1u8) == 0u8 && (38u8 & 2u8) == 2u8 && (38u8 & 4u8) == 4u8 && (38u8 & 8u8) == 0u8
             && (38u8 & 16u8) == 0u8 && (38u8 & 32u8) == 32u8 && (38u8 & 64u8) == 0u8 && (38u8 & 128u8) == 0u8) by(bit_vector);
+        assert((39u8 & 1u8) == 1u8 && (39u8 & 2u8) == 2u8 && (39u8 & 4u8) == 4u8 && (39u8 & 8u8) == 0u8
+            && (39u8 & 16u8) == 0u8 && (39u8 & 32u8) == 32u8 && (39u8 & 64u8) == 0u8 && (39u8 & 128u8) == 0u8) by(bit_vector);
     }
     check_type_row(Compile, File, 2);
     check_type_row(Compile, Project, 2);
@@ -1650,7 +1652,7 @@ fn all_320_edge_type_combinations_match_the_independent_table() {
     check_type_row(BuildInput, Judge, 0);
     check_type_row(BuildInput, Resource, 6);
     check_type_row(BuildInput, Resource, 6);
-    check_type_row(RuntimeInput, File, 38);
+    check_type_row(RuntimeInput, File, 39);
     check_type_row(RuntimeInput, Project, 38);
     check_type_row(RuntimeInput, Script, 38);
     check_type_row(RuntimeInput, Resource, 38);
