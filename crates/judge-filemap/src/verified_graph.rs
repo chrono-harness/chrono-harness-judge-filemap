@@ -114,6 +114,7 @@ pub(crate) fn endpoint_role(node: NodeKind) -> EndpointRole {
         NodeKind::Script => EndpointRole::Script,
         NodeKind::Test => EndpointRole::Test,
         NodeKind::Judge => EndpointRole::Judge,
+        NodeKind::Operation => EndpointRole::Operation,
         NodeKind::Input | NodeKind::Tool | NodeKind::Environment => EndpointRole::Resource,
     }
 }
@@ -343,7 +344,7 @@ impl Eq for EdgeKind {}
 
 /// Registered inputs, tools and environment variables share the same edge rules.
 #[derive(Copy, Clone)]
-pub enum EndpointRole { File, Project, Script, Resource, Test, Judge }
+pub enum EndpointRole { File, Project, Script, Resource, Test, Judge, Operation }
 
 /// Registration operations normally carry a name. Other JSON values retain their
 /// serde_json equality class, including null from a missing action field.
@@ -437,6 +438,7 @@ pub open spec fn permitted_types(kind: EdgeKind, from: EndpointRole, to: Endpoin
     match to {
         Project => (kind == EdgeKind::Compile && (from == File || from == Project))
             || ((kind == EdgeKind::BuildInput || kind == EdgeKind::RuntimeInput) && source),
+        Operation => kind == EdgeKind::RuntimeInput && from == Resource,
         Script => (kind == EdgeKind::BuildInput || kind == EdgeKind::RuntimeInput) && source,
         Test => kind == EdgeKind::TestExecution && source,
         Judge => (kind == EdgeKind::RuntimeInput && source)
@@ -453,7 +455,8 @@ pub fn valid_node_roles(kind: EdgeKind, from: EndpointRole, to: EndpointRole) ->
     match kind {
         EdgeKind::Compile => matches!(from, File | Project) && matches!(to, Project),
         EdgeKind::BuildInput => source && matches!(to, Project | Script),
-        EdgeKind::RuntimeInput => source && matches!(to, Project | Script | Judge),
+        EdgeKind::RuntimeInput => (source && matches!(to, Project | Script | Judge))
+            || (matches!(from, Resource) && matches!(to, Operation)),
         EdgeKind::TestExecution => source && matches!(to, Test),
         EdgeKind::JudgeTrigger => source && !matches!(from, Script) && matches!(to, Judge),
     }

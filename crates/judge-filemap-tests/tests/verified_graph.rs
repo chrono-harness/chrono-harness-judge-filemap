@@ -1516,6 +1516,20 @@ fn changed_records_seed_old_and_new_consumers_but_unchanged_records_seed_neither
     }
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn canonical_operations_consume_only_registered_runtime_resources() {
+    use policy::EdgeKind::*;
+    expect(policy::valid_node_roles(RuntimeInput, Resource, Operation));
+    expect(!policy::valid_node_roles(RuntimeInput, Operation, Resource));
+    expect(!policy::valid_node_roles(RuntimeInput, File, Operation));
+    expect(!policy::valid_node_roles(RuntimeInput, Project, Operation));
+    expect(!policy::valid_node_roles(RuntimeInput, Operation, Operation));
+    expect(!policy::valid_node_roles(Compile, Resource, Operation));
+    expect(!policy::valid_node_roles(BuildInput, Resource, Operation));
+    expect(!policy::valid_node_roles(TestExecution, Operation, Test));
+    expect(!policy::valid_node_roles(JudgeTrigger, Resource, Operation));
+}
+
 /// Bits name File, Project, Script, Input, Test, Judge, Tool and Environment.
 fn check_type_row(kind: policy::EdgeKind, from: policy::EndpointRole, mask: u8)
     requires
@@ -3659,6 +3673,7 @@ fn registered_nodes_use_the_verified_graph_roles() {
         (Node::Judge, Role::Judge),
         (Node::Tool, Role::Resource),
         (Node::Environment, Role::Resource),
+        (Node::Operation, Role::Operation),
     ];
     for kind in [
         EdgeKind::Compile,

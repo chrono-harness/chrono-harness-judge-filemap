@@ -77,6 +77,7 @@ pub enum NodeKind {
     Judge,
     Tool,
     Environment,
+    Operation,
 }
 
 #[cfg(not(verus_keep_ghost))]
