@@ -24,10 +24,14 @@
       "behavior": "按路径字节序比较固定树的模式、对象类型及 blob 身份，生成 A、M、D。将文件、变更记录和边的两个端点作为起点，在两端显式边的并集上计算有限闭包。",
       "acceptance": [
         "二进制文件与只改模式的文件也进入 DELTA。相同内容改名产生旧路径 D 和新路径 A。",
-        "为每个到达节点保留触发种子、前驱、边类型与所属端点。仅实际 test-execution 目标形成测试义务。必需输入缺失或非局部影响未说明时报 E_EVIDENCE_UNRESOLVED。"
+        "为每个到达节点保留触发种子、前驱、边类型与所属端点。仅实际 test-execution 目标形成测试义务。必需输入缺失或非局部影响未说明时报 E_EVIDENCE_UNRESOLVED。",
+        "执行单元新增、删除或移动一个计划成员时，以该成员在相应端点的计划生产者启动传播。变更单元报告位置时，单元两端的全部在册成员均进入影响范围。"
       ],
       "details": "采用 Git 无重命名检测的 NUL 分隔输出或等价的树接口。每个路径的两端 TreeEntry 比较 mode、OID 与对象类型，用稳定的路径字节顺序产生 DELTA。对全部登记与字段依赖用基线、候选图的并集传播，记录每个原因和端点来源。文件行、节点、成本模型和所有者登记变化也要纳入，不能只对已改变的源码路径遍历。已经移除的必需测试保留 retired_tests 和旧成本。有限图上的环可以遍历，测试执行计划的环由路由判官处理。",
-      "requires": []
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/129"
+      ]
     },
     {
       "id": "judge-filemap/documentation-delta",
@@ -177,6 +181,15 @@
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/125",
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/47116967682"
+      ]
+    },
+    {
+      "requirement": "judge-filemap/delta-impact-closure",
+      "tag": "v0.1.17",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/129"
       ]
     }
   ]

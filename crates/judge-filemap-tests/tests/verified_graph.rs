@@ -196,6 +196,34 @@ fn runtime_file_reader_selects_its_consumers_and_preserves_endpoint_diagnostics(
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn unit_membership_changes_reach_only_the_changed_plan_while_report_changes_reach_all() {
+    for (before, after, expected) in [
+        ("unassigned_t2", "added_unit_member", vec!["test:t2"]),
+        ("added_unit_member", "unassigned_t2", vec!["test:t2"]),
+        ("assigned_units", "added_unit_member", vec!["test:t2"]),
+        (
+            "added_unit_member",
+            "changed_unit_report",
+            vec!["test:t", "test:t2"],
+        ),
+    ] {
+        let (impact, findings) = chrono_judge_filemap::produce(
+            &support::views(before, after),
+            &[],
+            support_classification::reply(&[]),
+        );
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(impact.tests, expected, "{before} -> {after}");
+        assert_eq!(
+            impact.closure.reached.contains_key("project:p"),
+            expected.contains(&"test:t"),
+            "{before} -> {after}"
+        );
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests() {
     let run = |base, candidate| {
         chrono_judge_filemap::produce(

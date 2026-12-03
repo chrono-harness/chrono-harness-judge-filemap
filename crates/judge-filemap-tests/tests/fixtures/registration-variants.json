@@ -472,6 +472,24 @@
       {"op": "add", "path": "/projects/projects/-", "value": {"actions": {"execute": {"argv": ["-c", "exit 0"], "operation": "execute.t2", "tool": "sh"}}, "id": "t2", "kind": "test", "lockfile": "t2/Cargo.lock", "manifest": "t2/Cargo.toml", "root": "t2", "tests_for": "p2"}}
     ]
   },
+  "unassigned_t2": {
+    "from": "assigned_units",
+    "patch": [
+      {"op": "remove", "path": "/config/execution_units/units/two"}
+    ]
+  },
+  "added_unit_member": {
+    "from": "unassigned_t2",
+    "patch": [
+      {"op": "add", "path": "/config/execution_units/units/one/tests/-", "value": "test:t2"}
+    ]
+  },
+  "changed_unit_report": {
+    "from": "added_unit_member",
+    "patch": [
+      {"op": "replace", "path": "/config/execution_units/units/one/report_path", "value": ".chrono-harness/state/moved.json"}
+    ]
+  },
   "exchanged_units": {
     "from": "assigned_units",
     "patch": [
