@@ -598,7 +598,6 @@ pub fn collection_tests(
     )
 }
 
-
 #[cfg(not(verus_keep_ghost))]
 pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Result<Value, String> {
     #[derive(Deserialize)]
