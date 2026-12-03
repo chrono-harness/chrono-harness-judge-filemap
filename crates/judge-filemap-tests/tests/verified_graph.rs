@@ -1060,6 +1060,10 @@ fn command_names_choose_the_public_consumer() {
         reveal_strlit("endpoint-tests");
         reveal_strlit("closure-v1");
         reveal_strlit("collection-tests-v1");
+        reveal_strlit("native-impact-v1");
+        assert("native-impact-v1"@[0] == 'n');
+        assert("native-impact-v1"@.len() != "next"@.len());
+        assert("native-impact-v1"@[0] != "evaluate-data-v1"@[0]);
         reveal_strlit("cost-inputs-v1");
         reveal_strlit("next");
         assert("cost-data-v1"@.len() != "--version"@.len());
