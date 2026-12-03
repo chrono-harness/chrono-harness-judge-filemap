@@ -29,12 +29,12 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/.chrono-harness/bin:$PATH"
-          git fetch --no-tags origin refs/heads/integration/125-file-reader-edges
-          test "$(git rev-parse FETCH_HEAD)" = 0ae62fb3cb6c068b86de67b52edcb451f1090020
+          git fetch --no-tags origin refs/heads/ci/125-file-reader-prepared-candidate
+          test "$(git rev-parse FETCH_HEAD)" = e260d806a628f99049fa4bafb33ba4f7fc165aa9
           chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 125-file-reader-edges --path "$RUNNER_TEMP/file-reader"
           cd "$RUNNER_TEMP/file-reader"
           test "$(git rev-parse HEAD)" = 4b04d0ee7020fed2c9e966ad1bccee8278fd5b14
-          git merge --ff-only 0ae62fb3cb6c068b86de67b52edcb451f1090020
+          git merge --ff-only e260d806a628f99049fa4bafb33ba4f7fc165aa9
       - name: Capture and check the canonical local candidate on Ubuntu
         shell: bash
         env:
