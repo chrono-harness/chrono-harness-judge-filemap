@@ -3834,3 +3834,91 @@ fn registered_nodes_use_the_verified_graph_roles() {
         }
     }
 }
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn scoped_unit_binds_disconnected_declarations_and_preserves_reached_witnesses() {
+    use chrono_judge_filemap::{produce, scope_impact};
+    use support::delta;
+    let run = |base, candidate, changes: &[chrono_judge_filemap::Delta]| {
+        produce(
+            &support::views(base, candidate),
+            changes,
+            support_classification::reply(
+                &changes
+                    .iter()
+                    .map(|row| row.path.as_str())
+                    .collect::<Vec<_>>(),
+            ),
+        )
+    };
+
+    let (original, findings) = run("standard", "standard", &[delta("src.bin")]);
+    assert!(findings.is_empty());
+    let mut scoped = original.clone();
+    scope_impact(&mut scoped).unwrap();
+    assert_eq!(scoped.inventory_sha256.as_ref().unwrap().len(), 64);
+    assert_eq!(scoped.tests, original.tests);
+    assert!(scoped.nodes.contains_key("file:src.bin"));
+    assert!(scoped.nodes.len() < original.nodes.len());
+    assert!(scoped.records.len() < original.records.len());
+    assert!(
+        scoped
+            .records
+            .contains_key("/records/filemap/files/src.bin")
+    );
+    assert_eq!(scoped.edges.len(), scoped.closure.traversed.len());
+
+    let mut altered = original;
+    let unrelated = altered
+        .nodes
+        .keys()
+        .find(|node| !scoped.nodes.contains_key(*node))
+        .unwrap()
+        .clone();
+    altered.nodes.remove(&unrelated);
+    scope_impact(&mut altered).unwrap();
+    assert_ne!(scoped.inventory_sha256, altered.inventory_sha256);
+
+    let (mut migrated, _) = run("standard", "renamed_file", &[]);
+    scope_impact(&mut migrated).unwrap();
+    for change in &migrated.changes {
+        assert!(migrated.records.contains_key(&change.record));
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn registration_view_is_forwarded_only_when_a_successor_needs_this_copy() {
+    use chrono_judge_filemap::registration::forward_view;
+    use serde_json::json;
+    let view = json!({"binding":"a"});
+    let prior = json!([{"judge_id":"registration","outputs":{"registration_view":view}}]);
+    let bindings = |parents: serde_json::Value| {
+        json!({"judges":[
+            {"id":"registration","after":[]},
+            {"id":"filemap","after":["registration"]},
+            {"id":"projects","after":parents},
+        ]})
+    };
+    let shared = bindings(json!(["registration", "filemap"]));
+    assert!(!forward_view(Some("filemap"), &prior, &shared, &view));
+    assert!(forward_view(
+        Some("filemap"),
+        &prior,
+        &bindings(json!(["filemap"])),
+        &view
+    ));
+    assert!(forward_view(
+        Some("filemap"),
+        &prior,
+        &shared,
+        &json!({"binding":"b"})
+    ));
+    assert!(forward_view(
+        Some("filemap"),
+        &prior,
+        &bindings(json!(false)),
+        &view
+    ));
+}
