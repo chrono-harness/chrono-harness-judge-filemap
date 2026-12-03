@@ -1,7 +1,7 @@
-name: Prepare FILEMAP 133 worktree evidence
+name: Prepare FILEMAP 133 stable main replay
 on:
   push:
-    branches: [ci/133-filemap-origin]
+    branches: [ci/133-stable-replay]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 409884eaddf0106549c23a774e6ffa2d34a3b0e1
+          ref: 7378dee6bc0ab83c208932d3050a088e5fc49c89
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.chrono-harness/ci/fixed-components
@@ -24,36 +24,37 @@ jobs:
           sha256sum /usr/bin/ar
           rustup show active-toolchain
           /bin/sh .chrono-harness/ci/install.sh
-      - name: Start the integration worktree at the upstream development commit
+      - name: Reconstruct the actual stable push endpoints
         shell: bash
         run: |
           set -euo pipefail
+          before=11b6ee96f127558999156822139c8d1483bdadf3
+          after=7378dee6bc0ab83c208932d3050a088e5fc49c89
+          test "$(git rev-parse HEAD)" = "$after"
+          git merge-base --is-ancestor "$before" "$after"
+          git clone --bare "$PWD" "$RUNNER_TEMP/fixed.git"
+          git -C "$RUNNER_TEMP/fixed.git" update-ref refs/heads/dev "$before"
+          git -C "$RUNNER_TEMP/fixed.git" symbolic-ref HEAD refs/heads/dev
+          git clone "$RUNNER_TEMP/fixed.git" "$RUNNER_TEMP/owner"
           export PATH="$PWD/.chrono-harness/bin:$PATH"
-          git fetch --no-tags origin refs/heads/integration/133-scoped-impact-witnesses
-          test "$(git rev-parse FETCH_HEAD)" = 0a4da100bb7fa695df13b2680a324e26e9196439
-          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 133-scoped-impact-witnesses --path "$RUNNER_TEMP/file-reader"
-          cd "$RUNNER_TEMP/file-reader"
-          test "$(git rev-parse HEAD)" = 409884eaddf0106549c23a774e6ffa2d34a3b0e1
-          git merge --ff-only 0a4da100bb7fa695df13b2680a324e26e9196439
-      - name: Capture and check the canonical local candidate on Ubuntu
+          cd "$RUNNER_TEMP/owner"
+          test "$(git rev-parse HEAD)" = "$before"
+          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 133-landed --path "$RUNNER_TEMP/stable"
+          git -C "$RUNNER_TEMP/stable" merge --ff-only "$after"
+          test "$(git -C "$RUNNER_TEMP/stable" rev-parse HEAD)" = "$after"
+      - name: Execute the registered full check
         shell: bash
         env:
           CHRONO_CHECK_SOURCE: local
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/file-reader"
+          set -eu
+          cd "$RUNNER_TEMP/stable"
           ./check.sh
-      - name: Export the native worktree origin
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/file-reader"
-          .chrono-harness/bin/chrono-ci worktree-origin --context .chrono-harness/state/local/context.json | tee "$RUNNER_TEMP/file-reader-origin.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: file-reader-origin
-          path: ${{ runner.temp }}/file-reader-origin.txt
+          name: fixed-stable-main-report
+          path: ${{ runner.temp }}/stable/.chrono-harness/state/report.json
+          include-hidden-files: true
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 2
