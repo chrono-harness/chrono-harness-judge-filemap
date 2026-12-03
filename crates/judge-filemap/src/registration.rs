@@ -291,3 +291,34 @@ pub(crate) fn with_registration_facts(
         }
     }
 }
+
+/// A successor can read an earlier identical view only across its own direct
+/// dependency. Incomplete bindings retain the producing judge's original view.
+#[cfg(not(verus_keep_ghost))]
+pub fn forward_view(judge: Option<&str>, prior: &Value, judges: &Value, view: &Value) -> bool {
+    let (Some(judge), Some(prior), Some(rows)) =
+        (judge, prior.as_array(), judges["judges"].as_array())
+    else {
+        return true;
+    };
+    let sources: BTreeSet<_> = prior
+        .iter()
+        .filter(|row| row["outputs"].get("registration_view") == Some(view))
+        .filter_map(|row| row["judge_id"].as_str())
+        .collect();
+    if sources.is_empty() || !rows.iter().any(|row| row["id"] == judge) {
+        return true;
+    }
+    rows.iter().any(|row| {
+        let Some(after) = row["after"].as_array() else {
+            return true;
+        };
+        row["id"].as_str().is_none()
+            || after.iter().any(|id| !id.is_string())
+            || (after.iter().any(|id| id == judge)
+                && !after
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|id| sources.contains(id)))
+    })
+}
