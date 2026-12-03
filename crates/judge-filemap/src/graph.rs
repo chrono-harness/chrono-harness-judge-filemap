@@ -1,3 +1,4 @@
+//! The graph ties changed paths to the consumers declared by the host.
 //! Finite union/closure mechanics. Callers own endpoint validation, seeds and extra selections.
 #![allow(unexpected_cfgs)]
 
