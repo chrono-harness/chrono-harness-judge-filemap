@@ -29,44 +29,6 @@ fn tests(i: &Impact) -> Vec<&str> {
     i.required_tests.iter().map(|t| t.node.as_str()).collect()
 }
 #[test]
-fn runtime_file_reader_selects_its_consumers_across_a_fragment() {
-    let (impact, findings) = run("file_reader", "file_reader", &[delta("doc.txt")]);
-    assert!(findings.is_empty(), "{findings:?}");
-    assert_eq!(tests(&impact), ["test:t"]);
-    witnesses(
-        &impact,
-        &oracle_edges(&[
-            ("file:doc.txt", EdgeKind::RuntimeInput, "file:src.bin"),
-            ("file:src.bin", EdgeKind::Compile, "project:p"),
-            ("project:p", EdgeKind::TestExecution, "test:t"),
-        ]),
-    );
-    let row = &impact.records["/records/filemap/files/doc.txt"];
-    for record in [&row.base, &row.candidate] {
-        assert_eq!(
-            record.as_ref().unwrap().path,
-            ".chrono-harness/filemap.project.json"
-        );
-    }
-}
-
-#[test]
-fn invalid_file_readers_locate_the_error_at_both_endpoints() {
-    for (variant, code, target) in [
-        ("missing_file_reader", "E_DANGLING_EDGE", "file:missing"),
-        ("invalid_file_reader_kind", "E_EDGE_TYPE", "file:src.bin"),
-    ] {
-        let (_, findings) = run(variant, variant, &[delta("doc.txt")]);
-        assert_eq!(findings.len(), 2, "{findings:?}");
-        for (finding, endpoint) in findings.iter().zip(["base", "candidate"]) {
-            assert_eq!(finding.code, code);
-            assert!(finding.message.contains(endpoint), "{}", finding.message);
-            assert_eq!(finding.delta_refs, ["doc.txt"]);
-            assert!(finding.causes.iter().any(|cause| cause == target));
-        }
-    }
-}
-#[test]
 fn configuration_edges_preserve_two_endpoint_add_remove_impact_and_inactive_scope() {
     for (before, after, origin) in [
         ("profile", "active_profile", Origin::Candidate),

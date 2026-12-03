@@ -141,6 +141,61 @@ mod support_classification;
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn runtime_file_reader_selects_its_consumers_and_preserves_endpoint_diagnostics() {
+    use chrono_judge_filemap::graph::EdgeKind;
+    let run = |variant| {
+        chrono_judge_filemap::produce(
+            &support::views(variant, variant),
+            &[support::delta("doc.txt")],
+            support_classification::reply(&["doc.txt"]),
+        )
+    };
+    let (impact, findings) = run("file_reader");
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(impact.tests, ["test:t"]);
+    let seed = impact
+        .seed_causes
+        .iter()
+        .find(|s| s.node == "file:doc.txt")
+        .unwrap();
+    let witness = impact.closure.witness(&seed.id, "test:t").unwrap();
+    let edges: Vec<_> = witness
+        .iter()
+        .map(|e| (e.from.as_str(), e.kind, e.to.as_str()))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            ("file:doc.txt", EdgeKind::RuntimeInput, "file:src.bin"),
+            ("file:src.bin", EdgeKind::Compile, "project:p"),
+            ("project:p", EdgeKind::TestExecution, "test:t"),
+        ]
+    );
+    let row = &impact.records["/records/filemap/files/doc.txt"];
+    for record in [&row.base, &row.candidate] {
+        assert_eq!(
+            record.as_ref().unwrap().path,
+            ".chrono-harness/filemap.project.json"
+        );
+    }
+
+    for (variant, code, target) in [
+        ("missing_file_reader", "E_DANGLING_EDGE", "file:missing"),
+        ("invalid_file_reader_kind", "E_EDGE_TYPE", "file:src.bin"),
+    ] {
+        let (_, findings) = run(variant);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+        for (finding, endpoint) in findings.iter().zip(["base", "candidate"]) {
+            assert_eq!(finding.code, code);
+            assert!(finding.message.contains(endpoint), "{}", finding.message);
+            assert_eq!(finding.delta_refs, ["doc.txt"]);
+            assert!(finding.causes.iter().any(|cause| cause == target));
+        }
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests() {
     let run = |base, candidate| {
         chrono_judge_filemap::produce(
