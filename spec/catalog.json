@@ -74,14 +74,16 @@
       "acceptance": [
         "分别改变文件、记录字段及边的端点，公共输出能区分各自原因。只在基线存在的测试可作为退役义务回读。",
         "分片文件行报告原始文件路径和 JSON Pointer。跨文件迁移按两端关系选测，同一文件内部调整行序时选测结果不变。",
-        "跨平台汇总按 Registration 验证的单元平台视图和原生环境，在固定 Git 两端及完整 DELTA 上重算全部影响记录、闭包和测试。端点或原单元请求错配时返回错误。"
+        "跨平台汇总按 Registration 验证的单元平台视图和原生环境，在固定 Git 两端及完整 DELTA 上重算全部影响记录、闭包和测试。端点或原单元请求错配时返回错误。",
+        "执行单元和离线汇总的固定两端绑定完整记录、节点和边的摘要。原生结果提供到达的见证、所有变化的登记记录和历史诊断。判官通过已登记的直接依赖收到同一登记视图。"
       ],
       "requires": [
         "judge-filemap/delta-impact-closure",
         "judge-filemap/incremental-preservation"
       ],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19"
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/133"
       ]
     },
     {
