@@ -48,3 +48,7 @@ bench = false
 [[example]]
 name = "release_observation"
 path = "tests/verified_graph.rs"
+
+# Verus selects the proof compilation with this cfg.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
