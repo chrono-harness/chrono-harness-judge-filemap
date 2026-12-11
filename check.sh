@@ -59,6 +59,7 @@ test_inputs+=("$independent/support/registration.rs" "$independent/support/runne
   "$host_inputs/../../.config/mise/conf.d/chrono-harness.toml"
   "$host_inputs/../../.config/mise/conf.d/selected-chrono-harness.toml" "$host_inputs/install.sh"
   "$host_inputs/../install-tools.sh"
+  "$host_inputs/../../.github/roadmap.cjs"
   "$host_inputs/../../.github/workflows/issue-roadmap.yml"
   "$host_inputs/../../.github/workflows/actions.lock")
 chrono-host-bootstrap check-compiler-sources proof .chrono-harness/state/filemap-proofs/verify.filemap-graph.rlib \
