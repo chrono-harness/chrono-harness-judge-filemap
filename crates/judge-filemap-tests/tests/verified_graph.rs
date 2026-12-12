@@ -519,6 +519,55 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
         json!({"registration":"fixture"})
     );
     let plain = schedule(false).unwrap();
+    assert!(plain.get("witnesses").is_none());
+    let explain = |commit: &str| {
+        let query = json!({"config":CONFIG,"base":base,"candidate":commit,"witnesses":true});
+        endpoint_tests(&root, bytes(query).as_slice()).unwrap()
+    };
+    let mut explained = explain(&candidate);
+    let evidence = explained
+        .as_object_mut()
+        .unwrap()
+        .remove("witnesses")
+        .unwrap();
+    assert_eq!(plain, explained);
+    assert_eq!(evidence["base"], base);
+    assert_eq!(evidence["candidate"], candidate);
+    let impact: chrono_judge_filemap::Impact =
+        serde_json::from_value(evidence["impact"].clone()).unwrap();
+    assert_eq!(impact.tests, ["test:t"]);
+    assert!(impact.retired_tests.is_empty());
+    assert_eq!(
+        evidence["impact"]["closure"],
+        evaluated["outputs"]["impact"]["closure"]
+    );
+    let seed = impact
+        .seed_causes
+        .iter()
+        .find(|s| s.node == "file:src.bin")
+        .unwrap();
+    let path = impact.closure.witness(&seed.id, "test:t").unwrap();
+    assert_eq!(
+        path.iter()
+            .map(|e| (e.from.as_str(), e.to.as_str()))
+            .collect::<Vec<_>>(),
+        [("file:src.bin", "project:p"), ("project:p", "test:t")]
+    );
+    fs::write(root.join("unregistered.txt"), b"unmapped").unwrap();
+    let rejected = commit(&root);
+    let rejected_plain = endpoint_tests(
+        &root,
+        bytes(json!({"config":CONFIG,"base":base,"candidate":rejected})).as_slice(),
+    )
+    .unwrap();
+    assert_eq!(explain(&rejected)["findings"], rejected_plain["findings"]);
+    assert!(
+        rejected_plain["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["level"] == "error")
+    );
 
     let endpoint = support::standard();
     let native_reply = json!({

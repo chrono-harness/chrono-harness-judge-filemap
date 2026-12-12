@@ -549,6 +549,8 @@ pub fn endpoint_tests(root: &std::path::Path, input: impl std::io::Read) -> Resu
         candidate: String,
         #[serde(default)]
         scheduling: bool,
+        #[serde(default)]
+        witnesses: bool,
     }
     let query: Query = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let mut reader = runtime::Reader::open(
@@ -572,9 +574,18 @@ pub fn endpoint_tests(root: &std::path::Path, input: impl std::io::Read) -> Resu
         &mut reader,
         None,
     )?;
-    let (impact, findings) = produce(&views, &delta, changes);
+    let (mut impact, findings) = produce(&views, &delta, changes);
     let mut result =
         json!({"tests":impact.tests,"retired_tests":impact.retired_tests,"findings":findings});
+    if query.witnesses {
+        scope_impact(&mut impact)?;
+        result["witnesses"] = json!({
+            "base": query.base,
+            "candidate": query.candidate,
+            "scheduling": query.scheduling,
+            "impact": impact,
+        });
+    }
     if let Some(paths) = verified_graph::scheduling_paths(query.scheduling, &delta) {
         result["reached"] = json!(impact.closure.reached.keys().collect::<Vec<_>>());
         result["changed_paths"] = json!(paths);
