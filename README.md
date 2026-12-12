@@ -8,6 +8,8 @@
 
 `chrono-judge-filemap endpoint-tests` 在宿主仓根目录运行。标准输入为含 `config`、`base`、`candidate` 的 JSON 对象，分别提供登记入口和两个完整 Git 提交 ID。命令读取固定端点的登记、文件树和显式语义文档，返回 `tests`、`retired_tests` 与 `findings`。调用方须处理全部 findings，发现 error 时停止采用选择结果。读取或解码失败时返回 2 并写入标准错误。
 
+需要解释某次选测时，在 `endpoint-tests` 输入中设置 `"witnesses":true`。输出的 `witnesses` 记录两个提交、调度模式与同一次计算产生的 `impact`。从 `impact.closure.reached` 找到测试对应的种子，沿 `closure.predecessors` 回到 `seed_causes`，在 `edges` 和 `records` 核对两端来源。删除的测试另见 `retired_tests`。有 error 时仍须处理 `findings`。这里解释登记选测，实际执行另查单元回执。未请求时省略这份结果。
+
 `endpoint-tests` 和判官入口都通过宿主 PATH 中固定安装的 `chrono-judge-mixed` 查询语义文档和规则分类。FILEMAP 在本次 Git 读取上下文取得这些指定文件，使用返回的规则路径选择工作流测试。只运行 `impact-summary` 时可单独安装 FILEMAP。
 
 `closure-v1` 从 stdin 接收两个端点的边数组 `base`、`candidate`，起点数组 `seeds` 与布尔值 `reachable_only`。每条边有 `from`、`kind`、`to`，每个起点有 `id`、`node`、`reference`、`reason`。同一 ID 可以重复指向同一节点。一个 ID 指向两个不同节点时，两种查询模式都以状态 2 退出，在 stderr 报告 `E_SEED_ID_CONFLICT` 和冲突的两个节点。stdout 返回 `selected_tests`、`reached` 和带端点来源的 `edges`。选 true 时只返回从可达节点出发的边。选 false 时返回全部边及含前驱和遍历记录的 `closure`。这个查询可单独离线运行。
