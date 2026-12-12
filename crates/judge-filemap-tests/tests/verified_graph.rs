@@ -76,9 +76,11 @@ mod compiler_inputs {
     use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
     verus! {
-    pub fn deployed_check() -> &'static str { include_str!("../../../check.sh") }
+    pub fn deployed_check() -> (&'static str, &'static str) {
+        (include_str!("../../../check.sh"), include_str!("../../../.chrono-harness/ci/native-check.json"))
+    }
 
-    /// Both verifier commands take their graph sources from this Bash array.
+    /// The two compiler invocations declare their graph sources separately.
     /// Require exactly one occurrence of the name which implements public reached rows.
     pub fn contains_report_module(names: &[&str]) -> (found: bool)
         ensures found == (exists|i:int| 0 <= i < names.len()
@@ -117,17 +119,30 @@ mod compiler_inputs {
     #[cfg(not(verus_keep_ghost))]
     #[test]
     fn both_proof_roots_require_the_public_graph_module() {
-        let mut arrays = deployed_check().lines().filter_map(|line| {
-            line.strip_prefix("proof_modules=(")
-                .and_then(|value| value.strip_suffix(')'))
-        });
-        let names: Vec<_> = arrays
-            .next()
-            .expect("proof module list")
-            .split_ascii_whitespace()
-            .collect();
-        assert!(arrays.next().is_none());
-        assert!(contains_report_module(&names));
+        let (launcher, data) = deployed_check();
+        assert!(launcher.contains(".chrono-harness/ci/native-check.json"));
+        let recipe: serde_json::Value = serde_json::from_str(data).unwrap();
+        let proofs = recipe["proofs"].as_array().unwrap();
+        assert_eq!(proofs.len(), 2);
+        for (row, (artifact, prefix)) in proofs.iter().zip([
+            ("verify.filemap-graph.rlib", "crates/judge-filemap/src/"),
+            (
+                "verify.filemap-graph-tests.rlib",
+                "crates/judge-filemap-tests/tests/../../judge-filemap/src/",
+            ),
+        ]) {
+            assert_eq!(
+                row["artifact"],
+                format!(".chrono-harness/state/filemap-proofs/{artifact}")
+            );
+            let names: Vec<_> = row["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|s| s.as_str().unwrap().strip_prefix(prefix))
+                .collect();
+            assert!(contains_report_module(&names), "{artifact}");
+        }
         assert!(!contains_report_module(&[]));
         assert!(!contains_report_module(&["graph.rs", "graph.rs"]));
     }
