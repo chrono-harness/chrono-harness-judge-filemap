@@ -956,6 +956,16 @@ mod release_observation {
     use vstd::prelude::*;
 
     verus! {
+    pub fn release_workflow() -> &'static str {
+        include_str!("../../../.github/workflows/release.yml")
+    }
+
+    pub fn probe_before_upload(probe: usize, upload: usize) -> (valid: bool)
+        ensures valid == (probe < upload),
+    {
+        probe < upload
+    }
+
     pub fn expected_text() -> (value: &'static str)
         ensures value@ == "chrono-filemap-impact/v6"@,
     { "chrono-filemap-impact/v6" }
@@ -974,6 +984,52 @@ mod release_observation {
             return release_build::build().map_err(|e| e.to_string());
         }
         observe(&arguments)
+    }
+
+    #[cfg(all(test, not(verus_keep_ghost)))]
+    #[test]
+    fn release_upload_requires_the_deployed_probe() {
+        fn accepted(steps: &[serde_yaml::Value]) -> bool {
+            let probe = steps.iter().position(|step| {
+                step["env"]["PLATFORM"] == "${{ matrix.platform }}"
+                    && step["env"]["CARGO_TARGET_DIR"] == "${{ runner.temp }}/target"
+                    && step["run"].as_str().is_some_and(|script| {
+                        script.lines().map(str::trim).eq([
+                            "set -euo pipefail",
+                            "cargo build --release --locked --manifest-path crates/judge-filemap/Cargo.toml",
+                            "cargo run --quiet --release --locked --manifest-path crates/judge-filemap-tests/Cargo.toml --example release_observation -- --build",
+                        ])
+                    })
+            });
+            let upload = steps.iter().position(|step| {
+                step["uses"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("actions/upload-artifact@"))
+                    && step["with"]["path"] == "${{ runner.temp }}/dist/"
+                    && step["with"]["name"] == "${{ matrix.platform }}"
+                    && step["with"]["if-no-files-found"] == "error"
+            });
+            probe
+                .zip(upload)
+                .is_some_and(|(p, u)| probe_before_upload(p, u))
+        }
+
+        let workflow: serde_yaml::Value = serde_yaml::from_str(release_workflow()).unwrap();
+        let steps = workflow["jobs"]["build"]["steps"].as_sequence().unwrap();
+        assert!(accepted(steps));
+        let mut reversed = steps.clone();
+        reversed.reverse();
+        assert!(!accepted(&reversed));
+        let mut missing = steps.clone();
+        missing.retain(|s| s["run"].is_null());
+        assert!(!accepted(&missing));
+        let mut redirected = steps.clone();
+        for step in &mut redirected {
+            if step["with"]["path"].is_string() {
+                step["with"]["path"] = "unverified".into();
+            }
+        }
+        assert!(!accepted(&redirected));
     }
 
     #[cfg(not(verus_keep_ghost))]
