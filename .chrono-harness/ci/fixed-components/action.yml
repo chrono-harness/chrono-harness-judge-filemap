@@ -4,21 +4,21 @@ runs:
   using: composite
   steps:
     - id: ci
-      uses: chrono-harness/chrono-harness-ci@feb30a1a65dac7436199a9a824662e18c47a4eec
+      uses: chrono-harness/chrono-harness-ci@e749aa25651a8d1dc5451fafe8e4da92f191e96f
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@63501f83d800d87011ca97843e555c857c521696
     - id: runner
-      uses: chrono-harness/chrono-harness-runner@ca7b2881070b58c340aca6c7fd6575d0ddbcaf5d
+      uses: chrono-harness/chrono-harness-runner@641224cb6cc2f62c658ab798fac76936e3086e9f
     - id: worktree
       uses: chrono-harness/chrono-harness-worktree@6196529be12740d1e2fc6c3ed2ae3f4b5d0ca55f
     - id: diagnostics
       uses: chrono-harness/chrono-harness-diagnostics@8ae158300cf76402585229d8d07f8c1b46bed1f0
     - id: judge-ci
-      uses: chrono-harness/chrono-harness-judge-ci@2fe8f0a2eb958b63d8f6340c13a8f88a4d822208
+      uses: chrono-harness/chrono-harness-judge-ci@b549f5d97c2eee9fe46d8d49635f06aa81b91d16
     - id: judge-routes
-      uses: chrono-harness/chrono-harness-judge-routes@b07ffd479f071483f5dbd0a4ee9b4b673bf85d77
+      uses: chrono-harness/chrono-harness-judge-routes@288938cfa8f779121e2be7021173d8f2896ef114
     - id: judge-registration
-      uses: chrono-harness/chrono-harness-judge-registration@1837ee14998497b7941d3265ae1c2c918674b303
+      uses: chrono-harness/chrono-harness-judge-registration@814809bc68f54665d98929443ad656cb1be043cb
     - id: judge-projects
       uses: chrono-harness/chrono-harness-judge-projects@8c9339d0c984f80745b926c1cb3af8c671ee5d9a
     - id: judge-filemap
