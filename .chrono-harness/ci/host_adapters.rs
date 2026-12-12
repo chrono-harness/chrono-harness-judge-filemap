@@ -121,14 +121,13 @@ mod native {
     #[test]
     fn hosted_installer_consumes_the_fixed_component_executables() {
         let source = deployed_ci_installer();
-        assert!(source.contains(r#"chrono-ci) executable=${CHRONO_CI_EXECUTABLE:?"#));
-        assert!(source.contains(
-            r#"chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?"#
-        ));
-        assert!(
-            source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
-        );
-        assert!(source.contains(r#"ln -sfn "$executable" ".chrono-harness/bin/$tool""#));
+        assert!(source.contains(r#"ci-install-component-v1 "$directory/component.json""#));
+        let request: serde_json::Value = serde_json::from_str(include_str!("component.json")).unwrap();
+        let tools = request["tools"].as_array().unwrap();
+        for expected in ["chrono-ci=CHRONO_CI_EXECUTABLE", "chrono-host-bootstrap=CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE"] {
+            assert!(tools.iter().any(|tool| tool.as_str() == Some(expected)), "{expected}");
+        }
+        assert_eq!(request["replace_existing_query"], true);
     }
 
     #[test]
