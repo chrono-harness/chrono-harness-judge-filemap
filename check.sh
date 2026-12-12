@@ -58,7 +58,7 @@ test_inputs+=("$independent/support/registration.rs" "$independent/support/runne
   "$host_inputs/host_adapters.rs" "$independent/../../../check.sh"
   "$host_inputs/../../.config/mise/conf.d/chrono-harness.toml"
   "$host_inputs/../../.config/mise/conf.d/selected-chrono-harness.toml" "$host_inputs/install.sh"
-  "$host_inputs/../install-tools.sh"
+  "$host_inputs/../install-tools.sh" "$host_inputs/../installer/request.json"
   "$host_inputs/../../.github/roadmap.cjs"
   "$host_inputs/../../.github/workflows/issue-roadmap.yml"
   "$host_inputs/../../.github/workflows/actions.lock")
