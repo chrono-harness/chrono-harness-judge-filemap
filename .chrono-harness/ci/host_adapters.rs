@@ -121,7 +121,7 @@ mod native {
     #[test]
     fn hosted_installer_consumes_the_fixed_component_executables() {
         let source = deployed_ci_installer();
-        assert!(source.contains("ci-install-component-v1 .chrono-harness/ci/component.json"));
+        assert!(source.contains(r#"ci-install-component-v1 "$directory/component.json""#));
         let request: serde_json::Value = serde_json::from_str(include_str!("component.json")).unwrap();
         let tools = request["tools"].as_array().unwrap();
         for expected in ["chrono-ci=CHRONO_CI_EXECUTABLE", "chrono-host-bootstrap=CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE"] {
