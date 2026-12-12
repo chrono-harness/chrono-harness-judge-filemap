@@ -160,7 +160,7 @@
         "id": "chrono-ci",
         "location": ".chrono-harness/bin/chrono-ci",
         "presence": "present",
-        "sha256": "d5df3dbc5d144979e0ac147edf8c1d8bbbf50ea3b988a475a8215a12f56b63bb"
+        "sha256": "6fa39d908ca2736a6a1475359f9e91dd70bc3ac56fb7d4fd89845de28385c514"
       },
       {
         "id": "chrono-judge-ci",
@@ -246,7 +246,7 @@
         "id": "chrono-host-bootstrap",
         "location": ".chrono-harness/bin/chrono-host-bootstrap",
         "presence": "present",
-        "sha256": "73ad893352ca7efdb3d4014534cb2a3cce6cd8412806473f882b573705e5c55d"
+        "sha256": "b39fa4cef32eafc5c3d943c2ea4d2aa6178e54e7c9c0340df501de226fe0d2ef"
       },
       {
         "id": "rust-cargo",
@@ -1158,7 +1158,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-ci 0.1.31"
+      "expected_version": "chrono-ci 0.1.33"
     },
     {
       "id": "chrono-judge-ci",
@@ -1194,7 +1194,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-host-bootstrap 0.1.25"
+      "expected_version": "chrono-host-bootstrap 0.1.26"
     },
     {
       "id": "cargo",
