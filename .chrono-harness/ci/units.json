@@ -90,6 +90,9 @@
       "filemap": ".chrono-harness/state/filemap/full-context.json"
     },
     "worktree_origin": {
+      "promotions": {
+        "main": "dev"
+      },
       "source": "github-branch-publication",
       "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml",
       "retained_inputs": ".chrono-harness/state/inputs/retained.json"
