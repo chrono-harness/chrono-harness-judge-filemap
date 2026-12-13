@@ -19,6 +19,32 @@ use vstd::string::StringSliceAdditionalSpecFns;
 use vstd::vpanic as panic;
 
 verus! {
+proof fn plan_fixture_owners(actions: Seq<policy::PlanAction>, ops: Seq<policy::PlanOperation>)
+    requires actions.len() == 5, ops.len() == 3,
+        actions[0].role == policy::EndpointRole::Script, actions[2].role == policy::EndpointRole::Project,
+        actions[1].owner == actions[0].owner, actions[3].role == policy::EndpointRole::Test,
+        policy::same_operation(actions[0].operation, ops[0]), policy::same_operation(actions[2].operation, ops[1]),
+        forall|j: int| 0 <= j < ops.len() ==> !policy::same_operation(actions[4].operation, #[trigger] ops[j]),
+    ensures policy::action_owners(actions, ops, 5) == set![actions[0].owner.spec_bytes(), actions[2].owner.spec_bytes()],
+{
+    use policy::action_owners;
+    assert forall|key: Seq<u8>| action_owners(actions, ops, 5).contains(key) ==
+        (key == actions[0].owner.spec_bytes() || key == actions[2].owner.spec_bytes()) by {
+        policy::action_owners_membership(actions, ops, 5, key);
+        if key == actions[0].owner.spec_bytes() {
+            assert(policy::same_operation(actions[0].operation, ops[0]));
+        } else if key == actions[2].owner.spec_bytes() {
+            assert(policy::same_operation(actions[2].operation, ops[1]));
+        } else if action_owners(actions, ops, 5).contains(key) {
+            let i = choose|i: int| 0 <= i < 5 && actions[i].owner.spec_bytes() == key
+                && (actions[i].role == policy::EndpointRole::Project || actions[i].role == policy::EndpointRole::Script)
+                && exists|j: int| 0 <= j < ops.len() && policy::same_operation(actions[i].operation, ops[j]);
+            if i == 0 {} else if i == 1 {} else if i == 2 {} else if i == 3 {} else { assert(i == 4); }
+        }
+    }
+    assert(action_owners(actions, ops, 5) =~= set![actions[0].owner.spec_bytes(), actions[2].owner.spec_bytes()]);
+}
+
 /// Two definitions, a repeated script action, a project action, a non-owner and a missed name.
 #[cfg(verus_keep_ghost)]
 fn plan_owner_boundaries() {
@@ -34,30 +60,22 @@ fn plan_owner_boundaries() {
     let direct = vec!["script:direct", "project:run"];
     let names = plan_owner_names(direct, &actions, &ops);
     proof {
-        broadcast use vstd::string::group_string_axioms;
         reveal_strlit("prepare"); reveal_strlit("finish"); reveal_strlit("unplanned-name");
+        assert forall|j: int| 0 <= j < ops.len() implies
+            !policy::same_operation(actions@[4].operation, #[trigger] ops@[j]) by {
+            if j == 0 {} else if j == 1 {} else { assert(j == 2); }
+        }
+        plan_fixture_owners(actions@, ops@);
+        assert(name_members(direct@) =~= set!["script:direct".spec_bytes(), "project:run".spec_bytes()]) by {
+            broadcast use policy::name_members_membership;
+        }
         reveal_strlit("script:direct"); reveal_strlit("project:run"); reveal_strlit("script:pre");
         reveal_strlit("test:ignored-alias"); reveal_strlit("project:miss");
-        assert("unplanned-name"@.len() != "prepare"@.len());
-        assert("unplanned-name"@.len() != "finish"@.len());
-        vstd::string::is_ascii_spec_bytes("script:direct");
-        vstd::string::is_ascii_spec_bytes("project:run");
-        vstd::string::is_ascii_spec_bytes("script:pre");
-        vstd::string::is_ascii_spec_bytes("test:ignored-alias");
-        vstd::string::is_ascii_spec_bytes("project:miss");
-        assert("test:ignored-alias".spec_bytes() != "script:direct".spec_bytes());
-        assert("project:miss".spec_bytes() != "script:direct".spec_bytes());
-        assert forall|i:int| 0 <= i < actions.len() &&
-            ((#[trigger] actions@[i]).owner.spec_bytes() == "test:ignored-alias".spec_bytes() ||
-            actions@[i].owner.spec_bytes() == "project:miss".spec_bytes()) implies
-            (actions@[i].role == Test || forall|j:int| 0 <= j < ops.len() ==>
-                !policy::same_operation(actions@[i].operation, ops@[j])) by {
-            if i == 4 {
-                assert forall|j:int| 0 <= j < ops.len() implies !policy::same_operation(actions@[i].operation, ops@[j]) by {
-                    if j == 0 {} else if j == 1 {} else {}
-                }
-            } else if i == 0 {} else if i == 1 {} else if i == 2 {}
-        }
+        vstd::utf8::encode_utf8_decode_utf8("script:direct"@);
+        vstd::utf8::encode_utf8_decode_utf8("project:run"@);
+        vstd::utf8::encode_utf8_decode_utf8("script:pre"@);
+        vstd::utf8::encode_utf8_decode_utf8("test:ignored-alias"@);
+        vstd::utf8::encode_utf8_decode_utf8("project:miss"@);
         let owners = name_members(names@);
         assert(owners.contains("script:direct".spec_bytes()));
         assert(owners.contains("script:pre".spec_bytes()));
@@ -1284,6 +1302,7 @@ fn published_names_have_exactly_the_reaching_seed_ids(
 )
     requires policy::seed_topology_matches(t,seeds@), node < t.names.len(),
 {
+    broadcast use {policy::all_members_membership, policy::all_causes_membership};
     let result = policy::publish_closure(t,seeds);
     proof {
         let visits = |s: int| policy::seed_order(t,s).to_set();
@@ -1304,12 +1323,14 @@ fn published_edges_have_exactly_the_reaching_seed_ids(
 )
     requires policy::seed_topology_matches(topology, seeds@),
 {
+    broadcast use {policy::seed_edges_membership, policy::all_causes_membership, policy::name_members_membership};
     let result = policy::publish_closure(topology, seeds);
     let ghost rows = result.traversed@;
     let ghost reached = exists|s: int| 0 <= s < seeds.len()
         && policy::seed_edges(topology,s).contains(query);
     let ghost membership = |s: int| policy::seed_edges(topology,s);
     assert(reached == policy::visited_edge(topology, seeds.len() as int, query)) by {
+        policy::all_members_membership(seeds.len() as int, membership, query);
         if reached {
             let s = choose|s: int| 0 <= s < seeds.len() && policy::seed_edges(topology,s).contains(query);
             assert(membership(s).contains(query));
@@ -2138,6 +2159,7 @@ fn typed_union_has_exact_sorted_slots_and_all_three_origins() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn typed_edge_indices_preserve_parallel_slots_cycles_and_duplicate_roots() {
+    broadcast use {policy::name_members_membership};
     use policy::EdgeKind::*;
     proof { abc_byte_order(); }
     let names: Vec<&str> = vec!["a", "b", "c"];
@@ -2188,23 +2210,40 @@ fn typed_edge_indices_preserve_parallel_slots_cycles_and_duplicate_roots() {
     }
 }
 
+proof fn empty_before_root()
+    ensures policy::byte_lt("".spec_bytes(), "根".spec_bytes()),
+{
+    reveal_strlit(""); reveal_strlit("根");
+    assert(vstd::utf8::encode_scalar(26681) == seq![230u8, 160, 185]) by (compute);
+    reveal_with_fuel(vstd::utf8::encode_utf8, 3);
+    assert(policy::byte_prefix("".spec_bytes(), "根".spec_bytes(), 0));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn typed_edge_indices_preserve_empty_and_unicode_names_and_empty_rows() {
-    proof {
-        reveal_strlit(""); reveal_strlit("根");
-        assert(vstd::utf8::encode_scalar(26681) == seq![230u8, 160, 185]) by (compute);
-        reveal_with_fuel(vstd::utf8::encode_utf8, 3);
-    }
+    broadcast use {policy::name_members_membership};
     let names: Vec<&str> = vec!["", "根"];
-    proof { assert(policy::byte_prefix(names@[0].spec_bytes(), names@[1].spec_bytes(), 0)); }
+    proof { empty_before_root(); }
     let to_empty = edge("根", policy::EdgeKind::RuntimeInput, "");
     let self_loop = edge("根", policy::EdgeKind::Compile, "根");
     let rows: Vec<Vec<&policy::Edge>> = vec![vec![], vec![&to_empty, &self_loop]];
     let roots: Vec<&str> = vec!["根", ""];
+    proof {
+        assert(policy::name_members(names@).contains(names@[0].spec_bytes()));
+        assert(policy::name_members(names@).contains(names@[1].spec_bytes()));
+        assert forall|r: int, k: int| 0 <= r < rows.len() && 0 <= k < rows@[r].len()
+            implies policy::name_members(names@).contains(#[trigger] rows@[r]@[k].to_bytes()) by {
+            if k == 0 { assert(rows@[r]@[k] == &to_empty); }
+            else { assert(rows@[r]@[k] == &self_loop); }
+        }
+        assert(policy::edge_names_present(names@, rows@, roots@));
+    }
     let result = policy::index_edges(&names, &rows, &roots);
     assert(result.is_some());
     let mapped = result.unwrap();
     assert(mapped.rows.len() == 2);
+    assert(policy::edge_indices_match(names@, rows@[0]@, mapped.rows@[0]@));
+    assert(policy::edge_indices_match(names@, rows@[1]@, mapped.rows@[1]@));
     assert(mapped.rows[0]@ == Seq::<usize>::empty());
     assert(mapped.rows[1]@ == seq![0usize, 1]);
     assert(mapped.roots@ == seq![1usize, 0]);
@@ -2493,6 +2532,7 @@ fn edge_kind_parser_rejects_noncanonical_names() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn named_slots_keep_parallel_edges_cycles_and_root_positions() {
+    broadcast use {policy::name_members_membership};
     proof {
         reveal_strlit("");
         reveal_strlit("a");
@@ -2566,6 +2606,7 @@ fn named_graph_rejects_missing_targets_roots_and_row_counts() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn built_inventory_is_ordered_unique_and_preserves_every_supplied_name() {
+    broadcast use {policy::name_members_membership};
     let input: Vec<&str> = vec!["根", "b", "", "aa", "a", "b", "根", "a"];
     let names = policy::name_inventory(&input);
     let valid = policy::valid_names(&names);
@@ -2587,6 +2628,7 @@ fn built_inventory_is_ordered_unique_and_preserves_every_supplied_name() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn inventory_construction_handles_empty_and_repeated_singleton_inputs() {
+    broadcast use {policy::name_members_membership};
     let empty: Vec<&str> = vec![];
     let names = policy::name_inventory(&empty);
     assert(names.len() == 0);
@@ -2602,6 +2644,7 @@ fn inventory_construction_handles_empty_and_repeated_singleton_inputs() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn descending_duplicate_input_has_exact_ascending_slots() {
+    broadcast use {policy::name_members_membership};
     proof {
         reveal_strlit("a");
         reveal_strlit("b");
@@ -2781,13 +2824,18 @@ fn malformed_destinations_fail_before_traversal() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn self_cycle_and_disconnected_node() {
-    reveal(policy::complete);
     let g: Vec<Vec<usize>> = vec![vec![0], vec![]];
     let valid = policy::valid_indices(&g);
     assert(valid);
     let result = policy::breadth_first(&g, 0);
     assert(result.is_some());
     let search = result.unwrap();
+    proof {
+        assert(policy::fifo(g@, 0) == (seq![0usize, 2usize], seq![None, None], seq![0usize])) by {
+            reveal_with_fuel(policy::fifo_nodes, 3);
+            reveal_with_fuel(policy::ordered_slots, 2);
+        }
+    }
     assert(search.distances[0] == 0);
     assert(search.parents[0].is_none());
     assert(search.distances[1] == 2);
@@ -2891,6 +2939,7 @@ fn later_longer_paths_do_not_replace_a_direct_parent() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn source_rows_cover_empty_isolated_unicode_and_missing_source_boundaries() {
+    broadcast use {policy::name_members_membership};
     proof {
         reveal(policy::source_row_matches);
         reveal_strlit("孤"); reveal_strlit("根\0");
@@ -2939,6 +2988,7 @@ fn source_rows_cover_empty_isolated_unicode_and_missing_source_boundaries() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn source_rows_group_unsorted_duplicate_edges_into_exact_typed_slots() {
+    broadcast use {policy::name_members_membership};
     use policy::EdgeKind::*;
     proof { abc_byte_order(); }
     let names: Vec<&str> = vec!["a", "b", "c"];
@@ -3017,6 +3067,7 @@ fn graph_names_preserve_empty_inputs() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn graph_names_preserve_duplicate_isolated_unicode_and_empty_roots() {
+    broadcast use {policy::name_members_membership, policy::endpoint_names_membership};
     proof {
         reveal_strlit("x"); reveal_strlit("q"); reveal_strlit("根\0");
         reveal_strlit("");
@@ -3048,6 +3099,7 @@ fn graph_names_preserve_duplicate_isolated_unicode_and_empty_roots() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn graph_names_preserve_both_endpoints_duplicate_kinds_origins_and_roots() {
+    broadcast use {policy::name_members_membership, policy::endpoint_names_membership};
     proof {
         reveal_strlit("a"); reveal_strlit("b"); reveal_strlit("q"); reveal_strlit("z");
         vstd::utf8::is_ascii_chars_encode_utf8("a"@);
@@ -3102,6 +3154,8 @@ fn topology_preserves_the_exact_empty_graph() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn topology_preserves_isolated_duplicate_unicode_nul_roots() {
+    broadcast use policy::fifo_predecessors_membership;
+    broadcast use {policy::name_members_membership, policy::endpoint_names_membership};
     let edges: Vec<policy::UnionEdge> = vec![];
     let roots = vec!["根\0", "根\0"];
     assert(policy::endpoint_names(edges@) =~= Set::<Seq<u8>>::empty());
@@ -3135,6 +3189,7 @@ fn topology_preserves_isolated_duplicate_unicode_nul_roots() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn topology_preserves_exact_parallel_cycle_self_loop_and_root_slots() {
+    broadcast use {policy::name_members_membership, policy::endpoint_names_membership};
     use policy::EdgeKind::*;
     proof {
         reveal_strlit("a"); reveal_strlit("b");
@@ -3208,6 +3263,7 @@ fn topology_preserves_exact_parallel_cycle_self_loop_and_root_slots() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn propagation_preserves_fifo_source_names_parallel_slots_cycles_and_self_loops() {
+    broadcast use policy::fifo_predecessors_membership;
     use policy::EdgeKind::*;
     proof { predecessor_ascii_order(); }
     let forward = edge("a", RuntimeInput, "b");
@@ -3244,6 +3300,7 @@ fn propagation_preserves_fifo_source_names_parallel_slots_cycles_and_self_loops(
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn propagation_omits_unreachable_rows_and_keeps_first_parallel_and_shortest_parents() {
+    broadcast use policy::fifo_predecessors_membership;
     use policy::EdgeKind::*;
     proof { predecessor_ascii_order(); }
     let first = edge("", Compile, "a");
@@ -3636,10 +3693,39 @@ fn seed_order_uses_complete_id_node_reference_reason_in_that_order() {
     assert(cloned_kind == kind);
 }
 
+fn insert_seed_key(values: &mut std::collections::BTreeSet<policy::Seed>, key: &policy::Seed)
+    requires vstd::std_specs::btree::btree_set_inv(old(values)),
+        forall|other: policy::Seed| old(values)@.contains(other) && (#[trigger] other.key()) == key.key() ==> other == *key,
+    ensures vstd::std_specs::btree::btree_set_inv(final(values)), final(values)@ == old(values)@.insert(*key),
+{
+    proof { policy::seed_obeys_cmp(); }
+    let ghost previous = values@;
+    let inserted = values.insert(key.clone());
+    proof {
+        use vstd::std_specs::cmp::OrdSpec;
+        if !inserted {
+            let k = choose|k: policy::Seed| previous.contains(k) && key.cmp_spec(&k) is Equal;
+            assert(k.key() == key.key());
+            assert(previous.insert(*key) =~= previous);
+        }
+    }
+}
+
+fn check_seed_member(values: &std::collections::BTreeSet<policy::Seed>, key: &policy::Seed)
+    requires vstd::std_specs::btree::btree_set_inv(values), values@.contains(*key),
+{
+    proof {
+        use vstd::std_specs::cmp::OrdSpec;
+        policy::seed_obeys_cmp();
+        broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+        assert(key.cmp_spec(key) is Equal);
+    }
+    let present = values.contains(key);
+    assert(present);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn seed_btree_membership_distinguishes_the_last_field_and_repeated_values() {
-    use std::collections::BTreeSet;
-    proof { policy::seed_obeys_cmp(); }
     let a = seed("same", "根\0", "ref", "");
     let b = seed("same", "根\0", "ref", "\0");
     let c = seed("same", "根\0", "ref", "\0x");
@@ -3650,16 +3736,32 @@ fn seed_btree_membership_distinguishes_the_last_field_and_repeated_values() {
         reveal_with_fuel(vstd::utf8::encode_utf8, 3);
         assert(a.key().3 != b.key().3 && a.key().3 != c.key().3 && b.key().3 != c.key().3);
     }
+    check_repeated_seed_insertions(&a, &b, &c);
+}
+
+fn check_repeated_seed_insertions(a: &policy::Seed, b: &policy::Seed, c: &policy::Seed)
+    requires a.key() != b.key(), b.key() != c.key(), c.key() != a.key(),
+{
+    use std::collections::BTreeSet;
     let mut values: BTreeSet<policy::Seed> = BTreeSet::new();
-    values.insert(c.clone()); values.insert(a.clone()); values.insert(b.clone()); values.insert(a.clone());
-    assert(values@ == Set::<policy::Seed>::empty().insert(c).insert(a).insert(b));
+    insert_seed_key(&mut values, c);
+    insert_seed_key(&mut values, a);
+    insert_seed_key(&mut values, b);
+    insert_seed_key(&mut values, a);
+    assert(values@ == Set::<policy::Seed>::empty().insert(*c).insert(*a).insert(*b));
+    proof {
+        broadcast use vstd::set::lemma_set_empty_len;
+        vstd::set::lemma_set_insert_len(Set::empty(), *c);
+        vstd::set::lemma_set_insert_len(set![*c], *a);
+        vstd::set::lemma_set_insert_len(set![*c, *a], *b);
+        policy::seed_obeys_cmp();
+        broadcast use vstd::std_specs::btree::axiom_key_obeys_cmp_spec_meaning;
+        vstd::std_specs::btree::axiom_spec_btree_set_len(&values);
+    }
     assert(values.len() == 3);
-    let present = values.contains(&a);
-    assert(present);
-    let present = values.contains(&b);
-    assert(present);
-    let present = values.contains(&c);
-    assert(present);
+    check_seed_member(&values, a);
+    check_seed_member(&values, b);
+    check_seed_member(&values, c);
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -3817,6 +3919,7 @@ fn predecessor_tree_rejects_a_missing_parent_and_a_mismatched_target() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn sparse_predecessors_keep_exact_reached_nodes_and_typed_search_slots() {
+    broadcast use policy::searched_predecessors_membership;
     proof { predecessor_ascii_order(); }
     let first = edge("", policy::EdgeKind::Compile, "a");
     let parallel = edge("", policy::EdgeKind::TestExecution, "a");
@@ -3848,11 +3951,24 @@ fn empty_outgoing_preserves_all_existing_causes_and_absence() {
     assert(rows@.contains_key(kept));
     assert(policy::edge_causes(rows@, kept) =~= set!["old".spec_bytes(), "older".spec_bytes()]);
     let ghost before = rows@;
+    proof { add_distinct_edge(Set::empty(), kept); }
+    assert(policy::canonical_edges(rows@.dom() + policy::outgoing_members(Seq::<&policy::Edge>::empty())));
     policy::merge_traversed_causes(&mut rows, &[], "new");
     assert(rows@.dom() =~= set![kept]);
     assert(rows@[kept].view() == before[kept].view());
     assert(!rows@.contains_key(absent));
     assert(policy::edge_causes(rows@, kept) =~= set!["old".spec_bytes(), "older".spec_bytes()]);
+}
+
+proof fn add_distinct_edge(edges: Set<policy::Edge>, edge: policy::Edge)
+    requires policy::canonical_edges(edges), forall|e: policy::Edge| edges.contains(e)
+        && (#[trigger] e.key()) == edge.key() ==> e == edge,
+    ensures policy::canonical_edges(edges.insert(edge)),
+{
+    assert forall|a: policy::Edge, b: policy::Edge| edges.insert(edge).contains(a) && edges.insert(edge).contains(b)
+        && (#[trigger] a.key()) == (#[trigger] b.key()) implies a == b by {
+        if a != edge && b != edge { assert(edges.contains(a) && edges.contains(b)); }
+    }
 }
 
 proof fn singleton_set<A>(value: A)
@@ -3864,6 +3980,7 @@ proof fn singleton_set<A>(value: A)
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn two_propagations_keep_only_their_original_nodes_edges_and_causes() {
+    broadcast use {policy::row_edges_membership};
     let shared = edge("a", policy::EdgeKind::TestExecution, "b");
     let outgoing = vec![&shared];
     let empty = Vec::new();
@@ -3913,20 +4030,31 @@ fn two_propagations_keep_only_their_original_nodes_edges_and_causes() {
     }
 }
 
-#[cfg_attr(not(verus_keep_ghost), test)]
-fn outgoing_duplicates_merge_ids_without_changing_unrelated_edges() {
+fn merge_fixture(
+    rows: &mut std::collections::BTreeMap<policy::Edge, policy::CauseSet>,
+    edges: &[&policy::Edge], cause: &str, untouched: &policy::Edge,
+)
+    requires vstd::std_specs::btree::btree_map_inv(old(rows)),
+        policy::canonical_edges(old(rows)@.dom() + policy::outgoing_members(edges@)),
+        old(rows)@.contains_key(*untouched), !policy::outgoing_members(edges@).contains(*untouched),
+    ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
+        final(rows)@.dom() == old(rows)@.dom() + policy::outgoing_members(edges@),
+        forall|key: policy::Edge| #[trigger] policy::edge_causes(final(rows)@, key)
+            == policy::edge_causes(old(rows)@, key) + if policy::outgoing_members(edges@).contains(key) {
+                set![cause.spec_bytes()] } else { Set::empty() },
+        final(rows)@[*untouched].view() == old(rows)@[*untouched].view(),
+{
+    policy::merge_traversed_causes(rows, edges, cause);
+}
+
+fn existing_cause_rows(shared: &policy::Edge, untouched: &policy::Edge) -> (rows: std::collections::BTreeMap<policy::Edge, policy::CauseSet>)
+    requires shared.key() != untouched.key(),
+    ensures vstd::std_specs::btree::btree_map_inv(&rows), rows@.dom() == set![*shared, *untouched],
+        policy::edge_causes(rows@,*shared) == set!["old".spec_bytes()],
+        policy::edge_causes(rows@,*untouched) == set!["old".spec_bytes()],
+{
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    proof {
-        reveal(policy::cause_keys);
-        reveal_strlit("a"); reveal_strlit("b"); reveal_strlit("x");
-        reveal_strlit("y"); reveal_strlit("z");
-    }
-    let shared = edge("a", policy::EdgeKind::Compile, "b");
-    let added = edge("b", policy::EdgeKind::TestExecution, "test");
-    let untouched = edge("x", policy::EdgeKind::RuntimeInput, "y");
-    let absent = edge("y", policy::EdgeKind::Compile, "z");
-    assert(shared != added && shared != untouched && added != untouched);
-    assert(absent != shared && absent != added && absent != untouched);
+    proof { reveal(policy::cause_keys); }
     let mut rows = std::collections::BTreeMap::new();
     let names = vec!["old".to_owned()];
     assert(policy::cause_keys(names@) =~= seq!["old".spec_bytes()]);
@@ -3938,22 +4066,45 @@ fn outgoing_duplicates_merge_ids_without_changing_unrelated_edges() {
     assert(shared_causes.keys() == old_causes.keys());
     assert(shared_causes.keys().to_set() =~= set!["old".spec_bytes()]);
     proof { policy::edge_obeys_cmp(); }
-    rows.insert(shared.clone(), shared_causes);
-    rows.insert(untouched.clone(), old_causes);
-    assert(rows@.dom() =~= set![shared, untouched]);
-    assert(policy::edge_causes(rows@, shared) =~= set!["old".spec_bytes()]);
-    assert(policy::edge_causes(rows@, untouched) =~= set!["old".spec_bytes()]);
+    rows.insert((*shared).clone(), shared_causes);
+    rows.insert((*untouched).clone(), old_causes);
+    assert(rows@.dom() =~= set![*shared, *untouched]);
+    assert(policy::edge_causes(rows@, *shared) =~= set!["old".spec_bytes()]);
+    assert(policy::edge_causes(rows@, *untouched) =~= set!["old".spec_bytes()]);
+    rows
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn outgoing_duplicates_merge_ids_without_changing_unrelated_edges() {
+    proof {
+        reveal_strlit("a"); reveal_strlit("b"); reveal_strlit("x");
+        reveal_strlit("y"); reveal_strlit("z");
+    }
+    let shared = edge("a", policy::EdgeKind::Compile, "b");
+    let added = edge("b", policy::EdgeKind::TestExecution, "test");
+    let untouched = edge("x", policy::EdgeKind::RuntimeInput, "y");
+    let absent = edge("y", policy::EdgeKind::Compile, "z");
+    assert(shared != added && shared != untouched && added != untouched);
+    assert(absent != shared && absent != added && absent != untouched);
+    proof {
+        add_distinct_edge(Set::empty(), shared);
+        add_distinct_edge(set![shared], untouched);
+        add_distinct_edge(set![shared, untouched], added);
+    }
+    let mut rows = existing_cause_rows(&shared, &untouched);
     let ghost kept = rows@[untouched].view();
     let outgoing = vec![&shared, &shared, &added, &shared];
     assert(outgoing@.map_values(|e: &policy::Edge| *e) =~= seq![shared, shared, added, shared]);
     assert(policy::outgoing_members(outgoing@) =~= set![shared, added]);
-    policy::merge_traversed_causes(&mut rows, &outgoing, "seed");
+    assert(policy::canonical_edges(rows@.dom() + policy::outgoing_members(outgoing@)));
+    merge_fixture(&mut rows, &outgoing, "seed", &untouched);
     assert(rows@.dom() =~= set![shared, added, untouched]);
     assert(policy::edge_causes(rows@, shared) =~= set!["old".spec_bytes(), "seed".spec_bytes()]);
     assert(policy::edge_causes(rows@, added) =~= set!["seed".spec_bytes()]);
     assert(rows@[untouched].view() == kept);
     assert(!rows@.contains_key(absent));
-    policy::merge_traversed_causes(&mut rows, &outgoing, "seed");
+    assert(policy::canonical_edges(rows@.dom() + policy::outgoing_members(outgoing@)));
+    merge_fixture(&mut rows, &outgoing, "seed", &untouched);
     assert(policy::edge_causes(rows@, shared) =~= set!["old".spec_bytes(), "seed".spec_bytes()]);
     assert(policy::edge_causes(rows@, added) =~= set!["seed".spec_bytes()]);
     assert(rows@.contains_key(untouched));
@@ -3963,7 +4114,8 @@ fn outgoing_duplicates_merge_ids_without_changing_unrelated_edges() {
     proof { singleton_set(added); }
     assert(policy::outgoing_members(subset@) =~= set![added]);
     let ghost before_second = rows@;
-    policy::merge_traversed_causes(&mut rows, &subset, "second");
+    assert(policy::canonical_edges(rows@.dom() + policy::outgoing_members(subset@)));
+    merge_fixture(&mut rows, &subset, "second", &untouched);
     assert(policy::edge_causes(rows@, added) == policy::edge_causes(before_second, added).insert("second".spec_bytes()));
     assert(policy::edge_causes(rows@, shared) =~= set!["old".spec_bytes(), "seed".spec_bytes()]);
     assert(policy::edge_causes(rows@, added) =~= set!["seed".spec_bytes(), "second".spec_bytes()]);
@@ -3992,6 +4144,7 @@ fn every_typed_edge_keeps_its_own_cause_state() {
     assert(policy::edge_causes(rows@, judge) =~= set!["all".spec_bytes()]);
     let subset = vec![&build, &runtime, &build];
     assert(subset@.map_values(|e: &policy::Edge| *e) =~= seq![build, runtime, build]);
+    assert(policy::canonical_edges(rows@.dom() + policy::outgoing_members(subset@)));
     policy::merge_traversed_causes(&mut rows, &subset, "subset");
     assert(policy::edge_causes(rows@, compile) =~= set!["all".spec_bytes()]);
     assert(policy::edge_causes(rows@, build) =~= set!["all".spec_bytes(), "subset".spec_bytes()]);
@@ -4014,18 +4167,35 @@ fn edge_and_cause_keys_preserve_unicode_nul_case_and_prefixes() {
     let shorter = edge("é", Compile, "target");
     let upper = edge("É\0", Compile, "target");
     let other_target = edge("é\0", Compile, "target\0");
+    proof {
+        vstd::utf8::encode_utf8_decode_utf8(exact.from@);
+        vstd::utf8::encode_utf8_decode_utf8(normalized.from@);
+        vstd::utf8::encode_utf8_decode_utf8(shorter.from@);
+        vstd::utf8::encode_utf8_decode_utf8(upper.from@);
+        vstd::utf8::encode_utf8_decode_utf8(exact.to@);
+        vstd::utf8::encode_utf8_decode_utf8(other_target.to@);
+        let one = set![exact];
+        add_distinct_edge(Set::empty(), exact);
+        add_distinct_edge(one, normalized);
+        add_distinct_edge(one.insert(normalized), shorter);
+        add_distinct_edge(one.insert(normalized).insert(shorter), upper);
+        add_distinct_edge(one.insert(normalized).insert(shorter).insert(upper), other_target);
+    }
     assert(exact != normalized && exact != shorter && exact != upper && exact != other_target);
     let mut rows = std::collections::BTreeMap::new();
     let outgoing = vec![&exact, &normalized, &shorter, &upper, &other_target];
     assert(outgoing@.map_values(|e: &policy::Edge| *e) =~= seq![exact, normalized, shorter, upper, other_target]);
     assert(policy::outgoing_members(outgoing@) =~= set![exact, normalized, shorter, upper, other_target]);
+    assert(policy::canonical_edges(rows@.dom() + policy::outgoing_members(outgoing@)));
     policy::merge_traversed_causes(&mut rows, &outgoing, "");
     let subset = vec![&exact];
     assert(subset@.map_values(|e: &policy::Edge| *e) =~= seq![exact]);
     proof { singleton_set(exact); }
     assert(policy::outgoing_members(subset@) =~= set![exact]);
+    assert(policy::canonical_edges(rows@.dom() + policy::outgoing_members(subset@)));
     policy::merge_traversed_causes(&mut rows, &subset, "起点\0");
     assert(policy::edge_causes(rows@, exact) =~= set!["".spec_bytes(), "起点\0".spec_bytes()]);
+    assert(policy::canonical_edges(rows@.dom() + policy::outgoing_members(subset@)));
     policy::merge_traversed_causes(&mut rows, &subset, "起点");
     assert(rows@.dom() =~= set![exact, normalized, shorter, upper, other_target]);
     assert(policy::edge_causes(rows@, exact)
@@ -4175,4 +4345,74 @@ fn registration_view_is_forwarded_only_when_a_successor_needs_this_copy() {
         &bindings(json!(false)),
         &view
     ));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn equal_edge_keys_merge_independent_allocations_and_keep_other_keys() {
+    use policy::{CauseSet, Edge, EdgeKind};
+    use std::collections::BTreeMap;
+
+    let mut reserved_source = String::with_capacity(256);
+    reserved_source.push_str("project:source");
+    let stored = Edge {
+        from: reserved_source,
+        kind: EdgeKind::RuntimeInput,
+        to: "test:target".to_owned(),
+    };
+    let incoming = Edge {
+        from: "project:source".to_owned(),
+        kind: EdgeKind::RuntimeInput,
+        to: "test:target".to_owned(),
+    };
+    let other = Edge {
+        from: incoming.from.clone(),
+        kind: EdgeKind::BuildInput,
+        to: incoming.to.clone(),
+    };
+    assert_ne!(stored.from.as_ptr(), incoming.from.as_ptr());
+    assert_eq!(stored.cmp(&incoming), std::cmp::Ordering::Equal);
+    assert_ne!(stored.cmp(&other), std::cmp::Ordering::Equal);
+    let mut rows = BTreeMap::new();
+    rows.insert(stored, CauseSet::from_names(&["old".to_owned()]));
+    rows.insert(other.clone(), CauseSet::from_names(&["other".to_owned()]));
+    policy::merge_traversed_causes(&mut rows, &[&incoming, &incoming], "new");
+
+    assert_eq!(rows.len(), 2);
+    let (representative, merged) = rows.get_key_value(&incoming).unwrap();
+    assert_eq!(representative.cmp(&incoming), std::cmp::Ordering::Equal);
+    assert_eq!(merged.entries(), &["new", "old"]);
+    assert_eq!(rows[&other].entries(), &["other"]);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn predecessor_table_keeps_the_first_equal_id_and_the_latest_tree() {
+    use policy::{PredecessorId, collect_causes, seed_topology};
+    use std::collections::BTreeMap;
+
+    let first_key = PredecessorId("同\0id".to_owned());
+    let second_key = PredecessorId("同\0id".to_owned());
+    let first_allocation = first_key.0.as_ptr();
+    assert_ne!(first_allocation, second_key.0.as_ptr());
+    assert_eq!(first_key.cmp(&second_key), std::cmp::Ordering::Equal);
+    let mut keys = BTreeMap::new();
+    keys.insert(first_key, 1);
+    assert_eq!(keys.insert(second_key, 2), Some(1));
+    let (stored, value) = keys.first_key_value().unwrap();
+    assert_eq!(stored.0.as_ptr(), first_allocation);
+    assert_eq!(*value, 2);
+
+    let seeds = [
+        seed("同\0id", "first", "a", "cause"),
+        seed("同\0id", "last", "b", "cause"),
+    ];
+    assert_ne!(seeds[0].id.as_ptr(), seeds[1].id.as_ptr());
+    let topology = seed_topology(&[], &seeds);
+    let causes = collect_causes(&topology, &seeds);
+    assert_eq!(causes.predecessors.len(), 1);
+    let (id, tree) = causes.predecessors.first_key_value().unwrap();
+    assert_eq!(id.0, "同\0id");
+    assert!(tree.witness("last").is_some());
+    assert!(tree.witness("first").is_none());
 }

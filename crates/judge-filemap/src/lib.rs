@@ -14,7 +14,7 @@ pub fn required_names(tests: Vec<RequiredTest>) -> (names: Vec<String>)
 {
     let mut names = Vec::new();
     for test in it:tests.into_iter()
-        invariant names@ == it.elements.take(it.pos as int).map_values(|t: RequiredTest| t.node),
+        invariant names@ == it.seq().take(it.index()).map_values(|t: RequiredTest| t.node),
     {
         names.push(test.node);
     }

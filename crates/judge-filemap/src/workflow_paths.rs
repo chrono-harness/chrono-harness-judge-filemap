@@ -9,12 +9,14 @@ verus! {
 
 pub fn admit_rules<K: Ord>(delta: &BTreeSet<K>, rules: &[K]) -> (ok: bool)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+            vstd::std_specs::btree::btree_set_inv(delta),
     ensures ok == (forall|i: int| 0 <= i < rules.len() ==> delta@.contains(#[trigger] rules@[i])),
 {
-    broadcast use vstd::std_specs::btree::axiom_set_contains_deref_key;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut i = 0;
     while i < rules.len()
-        invariant vstd::laws_cmp::obeys_cmp::<K>(), i <= rules.len(),
+        invariant vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(), vstd::std_specs::btree::btree_set_inv(delta), i <= rules.len(),
             forall|j: int| 0 <= j < i ==> delta@.contains(#[trigger] rules@[j]),
         decreases rules.len() - i,
     {
@@ -28,7 +30,9 @@ pub fn schema_paths<K: Ord + Copy>(
     old_path: K, new_path: K, before: u64, after: u64,
 ) -> (paths: BTreeSet<K>)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures paths@ == if before == after { Set::empty() } else { set![old_path, new_path] },
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+    ensures vstd::std_specs::btree::btree_set_inv(&paths),
+        paths@ == if before == after { Set::empty() } else { set![old_path, new_path] },
 {
     let mut paths = BTreeSet::new();
     if before != after {
@@ -51,14 +55,17 @@ pub fn stability_paths<K: Ord + Copy>(
     delta: &BTreeSet<K>, declared: &[K], registry: K, record_changed: bool,
 ) -> (paths: BTreeSet<K>)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures forall|k: K| #[trigger] paths@.contains(k) ==
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+            vstd::std_specs::btree::btree_set_inv(delta),
+    ensures vstd::std_specs::btree::btree_set_inv(&paths),
+        forall|k: K| #[trigger] paths@.contains(k) ==
         ((delta@.contains(k) && declared@.contains(k)) || (record_changed && k == registry)),
 {
-    broadcast use vstd::std_specs::btree::axiom_set_contains_deref_key;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut paths = BTreeSet::new();
     let mut i = 0;
     while i < declared.len()
-        invariant vstd::laws_cmp::obeys_cmp::<K>(), i <= declared.len(),
+        invariant vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(), vstd::std_specs::btree::btree_set_inv(delta), vstd::std_specs::btree::btree_set_inv(&paths), i <= declared.len(),
             forall|k: K| #[trigger] paths@.contains(k) ==
                 (delta@.contains(k) && exists|j: int| 0 <= j < i && #[trigger] declared@[j] == k),
         decreases declared.len() - i,
@@ -75,13 +82,16 @@ pub fn integration_required<K: Ord + Copy>(
     paths: &mut BTreeSet<K>, base: bool, candidate: bool, rules: &[K],
 ) -> (required: bool)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures paths@ == if base || candidate { old(paths)@.union(rules@.to_set()) } else { old(paths)@ },
-        required == !paths@.is_empty(),
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+            vstd::std_specs::btree::btree_set_inv(old(paths)),
+    ensures vstd::std_specs::btree::btree_set_inv(final(paths)),
+        final(paths)@ == if base || candidate { old(paths)@.union(rules@.to_set()) } else { old(paths)@ },
+        required == !final(paths)@.is_empty(),
 {
     if base || candidate {
         let mut i = 0;
         while i < rules.len()
-            invariant vstd::laws_cmp::obeys_cmp::<K>(), i <= rules.len(),
+            invariant vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(), vstd::std_specs::btree::btree_set_inv(paths), i <= rules.len(),
                 forall|k: K| #[trigger] paths@.contains(k) ==
                     (old(paths)@.contains(k) || exists|j: int| 0 <= j < i && #[trigger] rules@[j] == k),
             decreases rules.len() - i,

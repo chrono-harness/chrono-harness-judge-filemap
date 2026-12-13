@@ -9,7 +9,10 @@
       "surface": "documentation",
       "cost": "unmeasured",
       "edges": [],
-      "verification": {"role": "data", "roots": []}
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     },
     {
       "path": ".github/roadmap.cjs",
@@ -1489,7 +1492,11 @@
           "kind": "test-execution",
           "to": "test:judge-filemap-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     }
   ],
   "project_edges": [
@@ -2112,6 +2119,11 @@
       "kind": "test-execution",
       "from": "project:judge-filemap",
       "to": "test:judge-filemap-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:RUNNER_TEMP",
+      "to": "operation:prepare.check.ci"
     }
   ],
   "cost_models": {

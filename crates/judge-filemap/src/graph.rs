@@ -23,34 +23,55 @@ pub mod named {
     pub open spec fn named_members(names: Seq<&str>, nodes: Map<usize,CauseSet>) -> Set<(Seq<u8>, Set<Seq<u8>>)> {
         nodes.kv_pairs().map(|p:(usize, CauseSet)| (names[p.0 as int].spec_bytes(), p.1.keys().to_set()))
     }
+    proof fn pair_membership<K, V>(map: Map<K, V>, pair: (K, V))
+        ensures map.kv_pairs().contains(pair) == map.contains_pair(pair.0, pair.1),
+    {
+        let project = |key: K| (key, map[key]);
+        map.dom().lemma_map_contains(project, pair);
+        assert(map.kv_pairs() == map.dom().map(project));
+        if map.kv_pairs().contains(pair) {
+            let key = choose|key: K| map.dom().contains(key) && pair == project(key);
+            assert(key == pair.0);
+        } else if map.contains_pair(pair.0, pair.1) {
+            assert(project(pair.0) == pair);
+        }
+    }
     pub fn named_nodes(names: &[&str], nodes: &BTreeMap<usize,CauseSet>) -> (out: BTreeMap<PredecessorId,CauseSet>)
-        requires ordered_names(names@), forall |i:usize| nodes@.contains_key(i) ==> i < names.len(),
+        requires vstd::std_specs::btree::btree_map_wf(nodes), ordered_names(names@), forall |i:usize| nodes@.contains_key(i) ==> i < names.len(),
         ensures reached_rows(out@) == named_members(names@,nodes@),
     {
+        broadcast use vstd::std_specs::btree::group_btree_axioms;
         proof { id_obeys_cmp(); }
         let mut out: BTreeMap<PredecessorId, CauseSet> = BTreeMap::new();
-        let it = nodes.iter(); let ghost entries = it@.1;
+        let it = nodes.iter(); let ghost entries = vstd::std_specs::iter::IteratorSpec::remaining(&it).unref();
+        proof {
+            let items = vstd::std_specs::iter::IteratorSpec::remaining(&it);
+            assert(entries.map(|_i:int,p:(usize,CauseSet)| p.0) =~= items.map_values(|p:(&usize,&CauseSet)| *p.0));
+        }
         for pair in cursor: it
-            invariant vstd::laws_cmp::obeys_cmp::<PredecessorId>(), cursor.kv_pairs == entries, entries.to_set()==nodes@.kv_pairs(),
+            invariant vstd::std_specs::btree::btree_map_inv(&out), vstd::laws_cmp::obeys_cmp::<PredecessorId>(), cursor.seq().unref() == entries, entries.to_set()==nodes@.kv_pairs(),
                 vstd::std_specs::btree::increasing_seq(entries.map(|_i:int,p:(usize,CauseSet)| p.0)),
                 ordered_names(names@),
                 forall |i:usize| nodes@.contains_key(i) ==> i < names.len(),
-                reached_rows(out@) == named_entries(names@,entries.take(cursor.pos)),
+                reached_rows(out@) == named_entries(names@,entries.take(cursor.index())),
         {
             let (index,causes)=pair;
-            let ghost pos=cursor.pos;
-            proof { assert(entries.to_set().contains((*index,*causes))); }
+            let ghost pos=cursor.index();
+            proof {
+                assert(entries[pos] == (*index,*causes));
+                assert(entries.to_set().contains(entries[pos]));
+            }
             let label=PredecessorId(names[*index].to_string()); let ghost key=label;
             let ghost before=out@;
             proof {
-                assert(!before.contains_key(key)) by {
-                    if before.contains_key(key) {
-                        let prev=(key, before[key]);
+                assert forall|prior: PredecessorId| before.contains_key(prior) implies !(key.cmp_spec(&prior) is Equal) by {
+                    if key.cmp_spec(&prior) is Equal {
+                        let prev=(prior, before[prior]);
                         assert(before.kv_pairs().contains(prev));
-                        assert(reached_rows(before).contains((key.key(),before[key].keys().to_set())));
+                        assert(reached_rows(before).contains((prior.key(),before[prior].keys().to_set())));
                         let vals=entries.take(pos).map_values(|p:(usize,CauseSet)| (names@[p.0 as int].spec_bytes(),p.1.keys().to_set()));
-                        assert(vals.to_set().contains((key.key(),before[key].keys().to_set())));
-                        let j=choose|j:int| 0<=j<vals.len() && vals[j]==(key.key(),before[key].keys().to_set());
+                        assert(vals.to_set().contains((prior.key(),before[prior].keys().to_set())));
+                        let j=choose|j:int| 0<=j<vals.len() && vals[j]==(prior.key(),before[prior].keys().to_set());
                         let keys=entries.map(|_i:int,p:(usize,CauseSet)|p.0);
                         vstd::std_specs::btree::axiom_increasing_seq_meaning(keys);
                         assert(0 <= j < pos < keys.len());
@@ -61,10 +82,24 @@ pub mod named {
                     }
                 }
             }
-            out.insert(label,causes.clone());
+            let copy = causes.clone();
+            let prior_value = out.insert(label,copy);
             proof {
+                assert(prior_value is None);
+                assert(out@ == before.insert(key, copy));
+                assert(!before.contains_key(key));
                 let inserted=out@[key];
                 assert(inserted.keys().to_set()==causes.keys().to_set());
+                assert forall|pair: (PredecessorId, CauseSet)| out@.kv_pairs().contains(pair)
+                    == before.kv_pairs().insert((key, inserted)).contains(pair) by {
+                    pair_membership(out@, pair);
+                    pair_membership(before, pair);
+                    if pair.0 == key {
+                        assert(!before.contains_key(pair.0));
+                    } else if before.contains_key(pair.0) {
+                        assert(before[pair.0] == out@[pair.0]);
+                    }
+                }
                 assert(out@.kv_pairs() =~= before.kv_pairs().insert((key,inserted)));
                 let added=(key.key(),inserted.keys().to_set());
                 let named = |p:(PredecessorId,CauseSet)| (p.0.key(),p.1.keys().to_set());

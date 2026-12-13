@@ -3,10 +3,10 @@
 pub use crate::registration::NodeKind;
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(not(verus_keep_ghost))]
-use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(not(verus_keep_ghost))]
+use vstd::prelude::{Ghost, Seq, int, verus};
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
@@ -133,6 +133,66 @@ pub use crate::graph::named::named_nodes;
 #[cfg(verus_keep_ghost)]
 pub use report_graph::named::{named_members, named_nodes, reached_rows};
 
+#[cfg(verus_keep_ghost)]
+pub mod indexed_sets {
+    use vstd::prelude::*;
+
+    verus! {
+
+    /// Finite image of the selected indices. The membership lemma exposes the
+    /// witness used by the graph and source-order proofs below.
+    pub open spec fn indexed_keys<K>(end: int, selected: spec_fn(int) -> bool,
+        key: spec_fn(int) -> K) -> Set<K>
+    {
+        Set::range(0, end).filter(selected).map(key)
+    }
+
+    pub broadcast proof fn indexed_key_matches<K>(end: int, selected: spec_fn(int) -> bool,
+        key: spec_fn(int) -> K, value: K)
+        ensures #[trigger] indexed_keys(end, selected, key).contains(value) <==>
+            exists|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value,
+    {
+        let accepted = Set::range(0, end).filter(selected);
+        accepted.lemma_map_contains(key, value);
+        vstd::set_lib::range_set_properties(0int, end);
+        if indexed_keys(end, selected, key).contains(value) {
+            let i = choose|i: int| accepted.contains(i) && value == key(i);
+            assert(0 <= i < end && selected(i) && key(i) == value);
+        } else if exists|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value {
+            let i = choose|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value;
+            assert(accepted.contains(i) && value == key(i));
+        }
+    }
+
+    pub open spec fn indexed_union<K>(end: int, members: spec_fn(int) -> Set<K>) -> Set<K>
+    {
+        indexed_keys(end, |_i: int| true, members).flatten()
+    }
+
+    pub broadcast proof fn indexed_union_matches<K>(end: int, members: spec_fn(int) -> Set<K>, value: K)
+        ensures #[trigger] indexed_union(end, members).contains(value) <==>
+            exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value),
+    {
+        let sets = indexed_keys(end, |_i: int| true, members);
+        sets.lemma_flatten_contains(value);
+        if indexed_union(end, members).contains(value) {
+            let part = choose|part: Set<K>| sets.contains(part) && part.contains(value);
+            indexed_key_matches(end, |_i: int| true, members, part);
+            let i = choose|i: int| 0 <= i < end && (#[trigger] members(i)) == part;
+            assert(members(i).contains(value));
+        } else if exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value) {
+            let i = choose|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value);
+            indexed_key_matches(end, |_i: int| true, members, members(i));
+            assert(sets.contains(members(i)));
+        }
+    }
+
+        }
+}
+
+#[cfg(verus_keep_ghost)]
+use self::indexed_sets::{indexed_key_matches, indexed_keys, indexed_union, indexed_union_matches};
+
 verus! {
 
 /// Registration sequences encode command arguments, operation order and scheduling priority.
@@ -165,11 +225,11 @@ pub fn register_path_change(fields: &mut Vec<String>, base: Option<&str>, candid
     ensures
         match (base, candidate) {
             (Some(a), Some(b)) if a@ != b@ =>
-                fields.len() == old(fields).len() + 1 &&
-                fields@.drop_last() == old(fields)@ && fields@.last()@ == "/$registry_path"@,
-            _ => fields@ == old(fields)@,
+                final(fields).len() == old(fields).len() + 1 &&
+                final(fields)@.drop_last() == old(fields)@ && final(fields)@.last()@ == "/$registry_path"@,
+            _ => final(fields)@ == old(fields)@,
         },
-        changed == (fields.len() != 0),
+        changed == (final(fields).len() != 0),
 {
     if let (Some(a), Some(b)) = (base, candidate) {
         if !equal_text(a, b) {
@@ -391,9 +451,35 @@ fn action_in_plan(action: &PlanAction, operations: &[PlanOperation]) -> (found: 
 pub open spec fn action_owners(actions: Seq<PlanAction>, operations: Seq<PlanOperation>, end: int)
     -> Set<Seq<u8>>
 {
-    Set::new(|key: Seq<u8>| exists|i: int| 0 <= i < end && actions[i].owner.spec_bytes() == key
+    indexed_keys(end, |i: int| (actions[i].role == EndpointRole::Project || actions[i].role == EndpointRole::Script)
+            && exists|j: int| 0 <= j < operations.len() && same_operation(actions[i].operation, operations[j]),
+        |i: int| actions[i].owner.spec_bytes())
+}
+
+pub broadcast proof fn action_owners_membership(actions: Seq<PlanAction>, operations: Seq<PlanOperation>, end: int, key: Seq<u8>)
+    ensures (#[trigger] action_owners(actions, operations, end).contains(key)) <==>
+        exists|i: int| 0 <= i < end && actions[i].owner.spec_bytes() == key
         && (actions[i].role == EndpointRole::Project || actions[i].role == EndpointRole::Script)
-        && exists|j: int| 0 <= j < operations.len() && same_operation(actions[i].operation, operations[j]))
+        && exists|j: int| 0 <= j < operations.len() && same_operation(actions[i].operation, operations[j]),
+{
+    let selected = |i: int| (actions[i].role == EndpointRole::Project || actions[i].role == EndpointRole::Script)
+            && exists|j: int| 0 <= j < operations.len() && same_operation(actions[i].operation, operations[j]);
+    let project = |i: int| actions[i].owner.spec_bytes();
+    indexed_key_matches(end, selected, project, key);
+    assert(action_owners(actions, operations, end) == indexed_keys(end, selected, project));
+    if indexed_keys(end, selected, project).contains(key) {
+        let i = choose|i: int| 0 <= i < end && selected(i) && (#[trigger] project(i)) == key;
+        assert(0 <= i < end && actions[i].owner.spec_bytes() == key
+        && (actions[i].role == EndpointRole::Project || actions[i].role == EndpointRole::Script)
+        && exists|j: int| 0 <= j < operations.len() && same_operation(actions[i].operation, operations[j]));
+    } else if exists|i: int| 0 <= i < end && actions[i].owner.spec_bytes() == key
+        && (actions[i].role == EndpointRole::Project || actions[i].role == EndpointRole::Script)
+        && exists|j: int| 0 <= j < operations.len() && same_operation(actions[i].operation, operations[j]) {
+        let i = choose|i: int| 0 <= i < end && actions[i].owner.spec_bytes() == key
+        && (actions[i].role == EndpointRole::Project || actions[i].role == EndpointRole::Script)
+        && exists|j: int| 0 <= j < operations.len() && same_operation(actions[i].operation, operations[j]);
+        assert(0 <= i < end && selected(i) && (project(i)) == key);
+    }
 }
 
 /// Direct test definitions and every registered project/script whose action occurs in the plan.
@@ -402,6 +488,7 @@ pub fn plan_owner_names<'a>(mut definitions: Vec<&'a str>, actions: &[PlanAction
     ensures ordered_names(out@), name_members(out@) == name_members(definitions@)
         + action_owners(actions@, operations@, actions.len() as int),
 {
+    broadcast use {action_owners_membership, name_members_membership};
     let ghost direct = name_members(definitions@);
     assert(action_owners(actions@, operations@, 0) =~= Set::<Seq<u8>>::empty());
     for i in 0..actions.len()
@@ -414,10 +501,13 @@ pub fn plan_owner_names<'a>(mut definitions: Vec<&'a str>, actions: &[PlanAction
             let more = action_owners(actions@, operations@, i as int + 1);
             assert forall|key: Seq<u8>| more.contains(key) == (prior.contains(key)
                 || matched && key == action.owner.spec_bytes()) by {
+                action_owners_membership(actions@, operations@, i as int, key);
+                action_owners_membership(actions@, operations@, i as int + 1, key);
                 if more.contains(key) && !prior.contains(key) {
                     let k = choose|k: int| 0 <= k < i as int + 1 && actions@[k].owner.spec_bytes() == key
                         && (actions@[k].role == EndpointRole::Project || actions@[k].role == EndpointRole::Script)
                         && exists|j: int| 0 <= j < operations.len() && same_operation(actions@[k].operation, operations@[j]);
+                    if k < i { assert(prior.contains(key)); }
                     assert(k == i);
                 }
             }
@@ -716,6 +806,7 @@ pub proof fn edge_obeys_cmp()
 
 /// Preserve the exact BTreeSet row while exposing its proved full edge order.
 pub fn edge_inventory<'a>(edges: &BTreeSet<&'a Edge>) -> (out: Vec<&'a Edge>)
+    requires vstd::std_specs::btree::btree_set_wf(edges),
     ensures
         out@.to_set() == edges@,
         out@.no_duplicates(),
@@ -728,36 +819,50 @@ pub fn edge_inventory<'a>(edges: &BTreeSet<&'a Edge>) -> (out: Vec<&'a Edge>)
         broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
         assert(vstd::laws_cmp::obeys_cmp::<&Edge>());
     }
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut iter = edges.iter();
-    let ghost contents = iter@.1;
+    let ghost original = vstd::std_specs::iter::IteratorSpec::remaining(&iter);
+    let ghost contents = original.unref();
     proof {
         use vstd::std_specs::cmp::OrdSpec;
         broadcast use vstd::std_specs::btree::axiom_increasing_seq_meaning;
+        assert(vstd::std_specs::btree::increasing_seq(original));
+        broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+        vstd::std_specs::btree::axiom_increasing_seq_meaning(original);
         assert forall|i: int, j: int| 0 <= i < j < contents.len()
             implies (#[trigger] contents[i]).order_spec(#[trigger] contents[j]) == Ordering::Less by {
-            assert(<&Edge as OrdSpec>::cmp_spec(&contents[i], &contents[j]) == Ordering::Less);
+            assert(0 <= i < j < original.len());
+            assert(<&&Edge as OrdSpec>::cmp_spec(&original[i], &original[j]) is Less);
         }
         contents.unique_seq_to_set();
     }
     let mut out = Vec::with_capacity(edges.len());
     loop
         invariant
-            iter@.1 == contents,
-            0 <= iter@.0 <= contents.len(),
-            out@ == contents.take(iter@.0),
+            vstd::std_specs::iter::IteratorSpec::remaining(&iter) == original.skip(out.len() as int),
+            original.unref() == contents, original.len() == contents.len(),
+            0 <= out.len() as int <= contents.len(),
+            out@ == contents.take(out.len() as int),
             contents.to_set() == edges@,
             contents.no_duplicates(),
             contents.len() == edges@.len(),
             forall|i: int, j: int| 0 <= i < j < contents.len()
                 ==> (#[trigger] contents[i]).order_spec(#[trigger] contents[j]) == Ordering::Less,
-        decreases contents.len() - iter@.0,
+        decreases contents.len() - out.len() as int,
     {
+        let ghost pos = out.len() as int;
         match iter.next() {
             None => {
                 assert(out@ == contents);
                 return out;
             },
-            Some(edge) => { out.push(*edge); },
+            Some(edge) => {
+                proof {
+                    assert(*edge == contents[pos]);
+                    assert(contents.take(pos+1) =~= contents.take(pos).push(*edge));
+                }
+                out.push(*edge);
+            },
         }
     }
 }
@@ -794,31 +899,39 @@ pub open spec fn exact_origin(origin: Origin, in_base: bool, in_candidate: bool)
 }
 
 fn owned_edge_inventory<'a>(edges: &'a BTreeSet<Edge>) -> (out: Vec<&'a Edge>)
+    requires vstd::std_specs::btree::btree_set_wf(edges),
     ensures out.len() == edges@.len(), ordered_edges(out@),
         reference_edge_keys(out@).to_set() == edges@.map(|edge: Edge| edge.key()),
 {
     proof { edge_obeys_cmp(); reveal(ordered_edges); }
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut iter = edges.iter();
-    let ghost contents = iter@.1;
+    let ghost original = vstd::std_specs::iter::IteratorSpec::remaining(&iter);
+    let ghost contents = original.unref();
     proof {
         use vstd::std_specs::cmp::OrdSpec;
         broadcast use vstd::std_specs::btree::axiom_increasing_seq_meaning;
+        assert(vstd::std_specs::btree::increasing_seq(original));
+        broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+        vstd::std_specs::btree::axiom_increasing_seq_meaning(original);
         assert forall|i: int, j: int| 0 <= i < j < contents.len()
             implies #[trigger] contents[i].order_spec(&contents[j]) == Ordering::Less by {
-            assert(contents[i].cmp_spec(&contents[j]) == Ordering::Less);
+            assert(0 <= i < j < original.len());
+            assert(<&Edge as OrdSpec>::cmp_spec(&original[i], &original[j]) is Less);
         }
         contents.unique_seq_to_set();
     }
     let mut out: Vec<&Edge> = Vec::with_capacity(edges.len());
     loop
-        invariant iter@.1 == contents, 0 <= iter@.0 <= contents.len(),
-            out.len() == iter@.0,
+        invariant vstd::std_specs::iter::IteratorSpec::remaining(&iter) == original.skip(out.len() as int), 0 <= out.len() as int <= contents.len(),
+            original.unref() == contents, original.len() == contents.len(),
             forall|i: int| 0 <= i < out.len() ==> *(#[trigger] out@[i]) == contents[i],
             contents.to_set() == edges@, contents.len() == edges@.len(),
             forall|i: int, j: int| 0 <= i < j < contents.len()
                 ==> #[trigger] contents[i].order_spec(&contents[j]) == Ordering::Less,
-        decreases contents.len() - iter@.0,
+        decreases contents.len() - out.len() as int,
     {
+        let ghost pos = out.len() as int;
         match iter.next() {
             None => {
                 proof {
@@ -1110,6 +1223,7 @@ proof fn ordered_union_count(out: Seq<UnionEdge>)
 
 /// Exact typed union: one strictly ordered edge per full key, with both endpoint origins.
 pub fn union(base: &BTreeSet<Edge>, candidate: &BTreeSet<Edge>) -> (out: Vec<UnionEdge>)
+    requires vstd::std_specs::btree::btree_set_wf(base), vstd::std_specs::btree::btree_set_wf(candidate),
     ensures ordered_union(out@),
         union_edge_keys(out@).no_duplicates(),
         out.len() == (base@.map(|edge: Edge| edge.key()) + candidate@.map(|edge: Edge| edge.key())).len(),
@@ -1134,13 +1248,32 @@ pub open spec fn ordered_names(names: Seq<&str>) -> bool {
 
 /// Identity is the complete byte value, independently of string references.
 pub open spec fn name_members(names: Seq<&str>) -> Set<Seq<u8>> {
-    Set::new(|key: Seq<u8>| exists|i: int| 0 <= i < names.len()
-        && (#[trigger] names[i].spec_bytes()) == key)
+    indexed_keys(names.len() as int, |_i: int| true, |i: int| names[i].spec_bytes())
+}
+
+pub broadcast proof fn name_members_membership(names: Seq<&str>, key: Seq<u8>)
+    ensures (#[trigger] name_members(names).contains(key)) <==>
+        exists|i: int| 0 <= i < names.len()
+        && (#[trigger] names[i].spec_bytes()) == key,
+{
+    let selected = |_i: int| true;
+    let project = |i: int| names[i].spec_bytes();
+    let end = names.len() as int;
+    indexed_key_matches(end, selected, project, key);
+    assert(name_members(names) == indexed_keys(end, selected, project));
+    if name_members(names).contains(key) {
+        let i = choose|i: int| 0 <= i < end && selected(i) && (#[trigger] project(i)) == key;
+        assert(names[i].spec_bytes() == key);
+    } else if exists|i: int| 0 <= i < names.len() && (#[trigger] names[i].spec_bytes()) == key {
+        let i = choose|i: int| 0 <= i < names.len() && (#[trigger] names[i].spec_bytes()) == key;
+        assert(selected(i) && project(i) == key);
+    }
 }
 
 proof fn name_members_push(names: Seq<&str>, next: &str)
     ensures name_members(names.push(next)) == name_members(names).insert(next.spec_bytes()),
 {
+    broadcast use {name_members_membership};
     assert forall|key: Seq<u8>| name_members(names.push(next)).contains(key)
         == name_members(names).insert(next.spec_bytes()).contains(key) by {
         if name_members(names.push(next)).contains(key) {
@@ -1161,6 +1294,7 @@ proof fn name_members_push(names: Seq<&str>, next: &str)
 proof fn name_members_concat(left: Seq<&str>, right: Seq<&str>)
     ensures name_members(left + right) == name_members(left) + name_members(right),
 {
+    broadcast use {name_members_membership};
     assert forall|key: Seq<u8>| name_members(left + right).contains(key)
         == (name_members(left) + name_members(right)).contains(key) by {
         if name_members(left + right).contains(key) {
@@ -1188,15 +1322,17 @@ proof fn name_members_step(names: Seq<&str>, end: int)
     ensures name_members(names.take(end + 1))
         == name_members(names.take(end)).insert(names[end].spec_bytes()),
 {
+    broadcast use {name_members_membership};
     assert(names.take(end + 1) =~= names.take(end).push(names[end]));
     name_members_push(names.take(end), names[end]);
 }
 
 proof fn ordered_name_count(names: Seq<&str>)
     requires ordered_names(names),
-    ensures name_members(names).finite(), name_members(names).len() == names.len(),
+    ensures name_members(names).len() == names.len(),
     decreases names.len(),
 {
+    broadcast use {name_members_membership};
     if names.len() == 0 {
         assert(name_members(names) =~= Set::<Seq<u8>>::empty());
     } else {
@@ -1224,6 +1360,7 @@ fn merge_names<'a>(left: &[&'a str], right: &[&'a str]) -> (out: Vec<&'a str>)
         name_members(out@) == name_members(left@) + name_members(right@),
         out.len() <= left.len() + right.len(),
 {
+    broadcast use {name_members_membership};
     let mut out: Vec<&str> = Vec::new();
     let mut i: usize = 0;
     let mut j: usize = 0;
@@ -1298,10 +1435,11 @@ fn merge_names<'a>(left: &[&'a str], right: &[&'a str]) -> (out: Vec<&'a str>)
 /// Produce exactly the supplied names using divide-and-conquer merge and deduplication.
 pub fn name_inventory<'a>(names: &[&'a str]) -> (out: Vec<&'a str>)
     ensures ordered_names(out@), name_members(out@) == name_members(names@),
-        out.len() <= names.len(), name_members(names@).finite(),
+        out.len() <= names.len(),
         out.len() == name_members(names@).len(),
     decreases names.len(),
 {
+    broadcast use {name_members_membership};
     let out = if names.len() <= 1 {
         let mut out = Vec::new();
         if names.len() == 1 { out.push(names[0]); }
@@ -1480,6 +1618,7 @@ pub fn source_rows<'a>(names: &[&str], edges: &'a [UnionEdge]) -> (out: Option<V
             None => true,
         },
 {
+    broadcast use {name_members_membership};
     proof {
         edge_obeys_cmp();
         broadcast use vstd::laws_cmp::group_laws_cmp;
@@ -1487,13 +1626,13 @@ pub fn source_rows<'a>(names: &[&str], edges: &'a [UnionEdge]) -> (out: Option<V
         broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
         assert(vstd::laws_cmp::obeys_cmp::<&Edge>());
     }
-    broadcast use vstd::std_specs::btree::axiom_maps_deref_key_to_value;
-    broadcast use vstd::std_specs::btree::axiom_contains_deref_key;
-    broadcast use vstd::std_specs::btree::axiom_deref_key_removed;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut buckets: BTreeMap<usize, BTreeSet<&Edge>> = BTreeMap::new();
     let mut end: usize = 0;
     while end < edges.len()
-        invariant end <= edges.len(), ordered_names(names@),
+        invariant vstd::std_specs::btree::btree_map_inv(&buckets),
+            forall|k: usize| buckets@.contains_key(k) ==> vstd::std_specs::btree::btree_set_inv(&#[trigger] buckets@[k]),
+            end <= edges.len(), ordered_names(names@),
             vstd::laws_cmp::obeys_cmp::<usize>(), vstd::laws_cmp::obeys_cmp::<&Edge>(),
             source_names_present(names@, edges@.take(end as int)),
             forall|i: usize| i < names.len() ==> bucket_keys(buckets@, i)
@@ -1518,16 +1657,24 @@ pub fn source_rows<'a>(names: &[&str], edges: &'a [UnionEdge]) -> (out: Option<V
         };
         assert(row@.map(|edge: &Edge| edge.key()) == bucket_keys(old_buckets, at));
         let ghost old_row = row@;
-        row.insert(edge);
+        let inserted = row.insert(edge);
         proof {
             old_row.lemma_set_map_insert_commute(edge, |edge: &Edge| edge.key());
-            assert(row@ == old_row.insert(edge));
+            if !inserted {
+                use vstd::std_specs::cmp::OrdSpec;
+                let stored = choose|stored: &Edge| old_row.contains(stored)
+                    && <&Edge as OrdSpec>::cmp_spec(&edge, &stored) is Equal;
+                assert(stored.key() == edge.key());
+                old_row.lemma_map_contains(|e: &Edge| e.key(), edge.key());
+            }
             assert(row@.map(|edge: &Edge| edge.key())
                 == bucket_keys(old_buckets, at).insert(edge.key()));
         }
         buckets.insert(at, row);
         proof {
             assert(edges@.take(end as int + 1) =~= edges@.take(end as int).push(edges@[end as int]));
+            name_members_membership(names@, edge.from_bytes());
+            assert(names@[at as int].spec_bytes() == edge.from_bytes());
             assert(name_members(names@).contains(edge.from_bytes()));
             assert forall|i: usize| i < names.len() implies bucket_keys(buckets@, i)
                 == source_edge_keys(edges@.take(end as int + 1), #[trigger] names@[i as int].spec_bytes()) by {
@@ -1548,7 +1695,9 @@ pub fn source_rows<'a>(names: &[&str], edges: &'a [UnionEdge]) -> (out: Option<V
     let mut rows: Vec<Vec<&Edge>> = Vec::with_capacity(names.len());
     let mut at: usize = 0;
     while at < names.len()
-        invariant at <= names.len(), rows.len() == at,
+        invariant vstd::std_specs::btree::btree_map_inv(&buckets),
+            forall|k: usize| buckets@.contains_key(k) ==> vstd::std_specs::btree::btree_set_inv(&#[trigger] buckets@[k]),
+            at <= names.len(), rows.len() == at,
             vstd::laws_cmp::obeys_cmp::<usize>(),
             source_names_present(names@, edges@),
             forall|i: usize| i < names.len() ==> bucket_keys(buckets@, i)
@@ -1624,6 +1773,7 @@ fn index_name_row(names: &[&str], keys: &[&str]) -> (out: Option<Vec<usize>>)
             None => true,
         },
 {
+    broadcast use {name_members_membership};
     let mut indices: Vec<usize> = Vec::new();
     let mut slot: usize = 0;
     while slot < keys.len()
@@ -1635,6 +1785,8 @@ fn index_name_row(names: &[&str], keys: &[&str]) -> (out: Option<Vec<usize>>)
         let index = name_index(names, keys[slot]);
         match index {
             Some(index) => {
+                proof { name_members_membership(names@, keys@[slot as int].spec_bytes()); }
+                assert(names@[index as int].spec_bytes() == keys@[slot as int].spec_bytes());
                 assert(name_members(names@).contains(keys@[slot as int].spec_bytes()));
                 indices.push(index);
             },
@@ -1769,6 +1921,7 @@ pub fn index_edges(names: &[&str], rows: &[Vec<&Edge>], roots: &[&str]) -> (out:
             None => true,
         },
 {
+    broadcast use {name_members_membership};
     let targets = target_name_rows(rows);
     proof {
         if graph_names_present(names@, targets@, roots@) {
@@ -2051,6 +2204,88 @@ pub fn valid_indices(g: &[Vec<usize>]) -> (valid: bool)
     true
 }
 
+proof fn tree_after_discovery(g: Seq<Vec<usize>>, root: usize, before: Seq<usize>,
+    parents: Seq<Option<(usize, usize)>>, node: usize, slot: usize, target: usize, depth: usize)
+    requires tree(g, root, before, parents), node < g.len(), target < g.len(),
+        slot < g[node as int].len(), g[node as int]@[slot as int] == target,
+        before[target as int] == g.len(), before[node as int] + 1 == depth, depth < g.len(),
+    ensures tree(g, root, before.update(target as int, depth), parents.update(target as int, Some((node, slot)))),
+{
+    let after = before.update(target as int, depth);
+    let updated = parents.update(target as int, Some((node, slot)));
+    assert forall|v: int| 0 <= v < g.len() && v != root && after[v] < g.len() implies {
+        let parent = (#[trigger] updated[v]);
+        &&& parent is Some
+        &&& parent->Some_0.0 < g.len()
+        &&& parent->Some_0.1 < g[parent->Some_0.0 as int].len()
+        &&& g[parent->Some_0.0 as int]@[parent->Some_0.1 as int] == v
+        &&& after[parent->Some_0.0 as int] < after[v]
+        &&& after[v] == after[parent->Some_0.0 as int] + 1
+    } by {
+        if v != target {
+            let u = parents[v].unwrap().0;
+            assert(before[u as int] < before[v]);
+            assert(u != target);
+        }
+    }
+}
+proof fn queue_after_discovery(g: Seq<Vec<usize>>, root: usize, old_d: Seq<usize>,
+    old_p: Seq<Option<(usize, usize)>>, old_q: Seq<usize>, front: int, slot: int, v: usize, depth: usize)
+    requires queue_state(g,root,old_d,old_p,old_q), valid_graph(g), 0 <= front < old_q.len(),
+        0 <= slot < g[old_q[front] as int].len(), v == g[old_q[front] as int]@[slot], v < g.len(),
+        old_d[v as int] == g.len(), depth == old_d[old_q[front] as int] + 1, depth < g.len(), depth <= old_q.len(),
+        forall|i: int| 0 <= i < old_q.len() ==> old_d[#[trigger] old_q[i] as int] <= old_d[old_q[front] as int] + 1,
+        processed(g,old_d,old_q,front,slot),
+    ensures ({
+        let d = old_d.update(v as int, depth);
+        let p = old_p.update(v as int, Some((old_q[front],slot as usize)));
+        let q = old_q.push(v);
+        &&& queue_state(g,root,d,p,q)
+        &&& processed(g,d,q,front,slot)
+        &&& forall|i: int| 0 <= i < q.len() ==> d[#[trigger] q[i] as int] <= d[q[front] as int] + 1
+    }),
+{
+    let n = g.len();
+    let node = old_q[front];
+    let d = old_d.update(v as int, depth);
+    let p = old_p.update(v as int, Some((node, slot as usize)));
+    let q = old_q.push(v);
+    assert(q.no_duplicates());
+    tree_after_discovery(g, root, old_d, old_p, node, slot as usize, v, depth);
+    assert forall|i: int| 0 <= i < q.len() implies (
+        (#[trigger] q[i]) < n && d[q[i] as int] < n && d[q[i] as int] <= i
+    ) by {
+        if i < old_q.len() { assert(old_q[i] != v); }
+    }
+    assert forall|x: int| 0 <= x < n implies
+        ((#[trigger] d[x]) < n <==> q.contains(x as usize)) by {
+        vstd::seq_lib::lemma_seq_contains_after_push(old_q, v, x as usize);
+        if x != v { assert(d[x] == old_d[x]); }
+    }
+    assert forall|i: int, j: int| 0 <= i <= j < q.len()
+        implies d[#[trigger] q[i] as int] <= d[#[trigger] q[j] as int] by {
+        if j < old_q.len() { assert(old_q[i] != v && old_q[j] != v); }
+        else if i < old_q.len() { assert(old_q[i] != v); }
+    }
+    assert(processed(g, d, q, front as int, slot as int));
+}
+
+proof fn processed_next_slot(g: Seq<Vec<usize>>, d: Seq<usize>, q: Seq<usize>, front: int, slot: int)
+    requires 0 <= front < q.len(), 0 <= slot < g[q[front] as int].len(),
+        processed(g, d, q, front, slot),
+        d[g[q[front] as int]@[slot] as int] < g.len(),
+        d[g[q[front] as int]@[slot] as int] <= d[q[front] as int] + 1,
+    ensures processed(g, d, q, front, slot + 1),
+{
+    assert forall|i: int, k: int| 0 <= i < q.len() && 0 <= k < g[q[i] as int].len()
+        && (i < front || (i == front && k < slot + 1)) implies {
+            let target = (#[trigger] g[q[i] as int]@[k]);
+            d[target as int] < g.len() && d[target as int] <= d[q[i] as int] + 1
+        } by {
+        if i == front && k == slot {} else { assert(i < front || (i == front && k < slot)); }
+    }
+}
+
 /// One adjacency transition, separated from loop bookkeeping for local proofs.
 fn expand_edge(
     g: &[Vec<usize>], _root: usize, d: &mut Vec<usize>,
@@ -2063,13 +2298,13 @@ fn expand_edge(
             ==> old(d)@[#[trigger] old(q)@[i] as int] <= old(d)@[old(q)@[front as int] as int] + 1,
         processed(g@, old(d)@, old(q)@, front as int, slot as int),
     ensures
-        queue_state(g@, _root, d@, p@, q@), q.len() <= g.len(), front < q.len(),
-        (d@, p@, q@) == discovery(g@, old(q)@[front as int], slot as int,
+        queue_state(g@, _root, final(d)@, final(p)@, final(q)@), final(q).len() <= g.len(), front < final(q).len(),
+        (final(d)@, final(p)@, final(q)@) == discovery(g@, old(q)@[front as int], slot as int,
             old(d)@, old(p)@, old(q)@),
-        q@[front as int] == old(q)@[front as int],
-        forall|i: int| 0 <= i < q.len()
-            ==> d@[#[trigger] q@[i] as int] <= d@[q@[front as int] as int] + 1,
-        processed(g@, d@, q@, front as int, slot as int + 1),
+        final(q)@[front as int] == old(q)@[front as int],
+        forall|i: int| 0 <= i < final(q).len()
+            ==> final(d)@[#[trigger] final(q)@[i] as int] <= final(d)@[final(q)@[front as int] as int] + 1,
+        processed(g@, final(d)@, final(q)@, front as int, slot as int + 1),
 {
     let n = g.len();
     let node = q[front];
@@ -2087,35 +2322,57 @@ fn expand_edge(
         p[v] = Some((node, slot));
         q.push(v);
         proof {
-            assert(q@.no_duplicates());
-            assert(tree(g@, _root, d@, p@));
-            assert forall|i: int| 0 <= i < q.len() implies (
-                (#[trigger] q[i]) < n && d[q[i] as int] < n && d[q[i] as int] <= i
-            ) by {
-                if i < old_q.len() { assert(old_q[i] != v); }
-            }
-            assert forall|x: int| 0 <= x < n implies
-                ((#[trigger] d[x]) < n <==> q@.contains(x as usize)) by {
-                vstd::seq_lib::lemma_seq_contains_after_push(old_q, v, x as usize);
-                if x != v { assert(d[x] == old_d[x]); }
-            }
-            assert forall|i: int, j: int| 0 <= i <= j < q.len()
-                implies d[#[trigger] q[i] as int] <= d[#[trigger] q[j] as int] by {
-                if j < old_q.len() { assert(old_q[i] != v && old_q[j] != v); }
-                else if i < old_q.len() { assert(old_q[i] != v); }
-            }
-            assert(processed(g@, d@, q@, front as int, slot as int));
+            assert(depth < n);
+            queue_after_discovery(g@, _root, old_d, old_p, old_q, front as int, slot as int, v, depth);
         }
     }
     proof {
         bounded_queue(q@, n);
-        assert forall|i: int, k: int| 0 <= i < q.len() && 0 <= k < g[q[i] as int].len()
-            && (i < front || (i == front && k < slot + 1)) implies {
-                let target = (#[trigger] g[q[i] as int]@[k]);
-                d[target as int] < n && d[target as int] <= d[q[i] as int] + 1
-            } by {
-            if i == front && k == slot { assert(g[q[i] as int]@[k] == v); }
+        assert(q@[front as int] == node);
+        assert(d[v as int] < n);
+        assert(d[v as int] <= d[node as int] + 1) by {
+            if old(d)@[v as int] != n { assert(old(q)@.contains(v)); }
         }
+        processed_next_slot(g@, d@, q@, front as int, slot as int);
+    }
+}
+
+proof fn search_is_complete(g: Seq<Vec<usize>>, root: usize, search: Search)
+    requires g.len() <= usize::MAX, valid_graph(g), queue_state(g, root, search.distances@, search.parents@, search.order@),
+        processed(g,search.distances@,search.order@,search.order.len() as int,0),
+    ensures complete(g,root,search),
+{
+    reveal(complete);
+    let d = search.distances@;
+    let p = search.parents@;
+    let q = search.order@;
+    let n = g.len();
+    assert(closed(g, d)) by {
+        assert forall|u: int, k: int| 0 <= u < n && d[u] < n && 0 <= k < g[u].len()
+            implies {
+                let v = (#[trigger] g[u]@[k]);
+                d[v as int] < n && d[v as int] <= d[u] + 1
+            } by {
+            assert(q.contains(u as usize));
+            let i = choose|i: int| 0 <= i < q.len() && q[i] == u as usize;
+            assert(q[i] == u && i < q.len());
+            assert(g[q[i] as int]@[k] == g[u]@[k]);
+            assert(d[g[q[i] as int]@[k] as int] < n);
+        }
+    }
+    assert forall|v: usize| v < n implies (
+        d[v as int] < n <==> exists|w: Seq<usize>| walk(g, w) && w[0] == root && w.last() == v
+    ) by {
+        if d[v as int] < n {
+            let w = tree_path(g, root, d, p, v);
+        } else if exists|w: Seq<usize>| walk(g, w) && w[0] == root && w.last() == v {
+            let w = choose|w: Seq<usize>| walk(g, w) && w[0] == root && w.last() == v;
+            walk_bound(g, d, root, w);
+        }
+    }
+    assert forall|w: Seq<usize>| walk(g, w) && w[0] == root
+        implies d[w.last() as int] <= w.len() - 1 by {
+        walk_bound(g, d, root, w);
     }
 }
 
@@ -2131,7 +2388,6 @@ pub fn breadth_first(g: &[Vec<usize>], root: usize) -> (result: Option<Search>)
             (search.distances@, search.parents@, search.order@) == fifo(g@, root)
         },
 {
-    reveal(complete);
     let n = g.len();
     if root >= n { return None; }
     let mut d: Vec<usize> = Vec::new();
@@ -2220,43 +2476,53 @@ pub fn breadth_first(g: &[Vec<usize>], root: usize) -> (result: Option<Search>)
     proof {
         reveal(fifo_nodes);
         assert((d@, p@, q@) == fifo(g@, root));
-        assert(closed(g@, d@)) by {
-            assert forall|u: int, k: int| 0 <= u < n && d[u] < n && 0 <= k < g[u].len()
-                implies {
-                    let v = (#[trigger] g[u]@[k]);
-                    d[v as int] < n && d[v as int] <= d[u] + 1
-                } by {
-                let i = choose|i: int| 0 <= i < q.len() && q[i] == u;
-            }
-        }
-        assert forall|v: usize| v < n implies (
-            d[v as int] < n <==> exists|w: Seq<usize>| walk(g@, w) && w[0] == root && w.last() == v
-        ) by {
-            if d[v as int] < n {
-                let w = tree_path(g@, root, d@, p@, v);
-            } else if exists|w: Seq<usize>| walk(g@, w) && w[0] == root && w.last() == v {
-                let w = choose|w: Seq<usize>| walk(g@, w) && w[0] == root && w.last() == v;
-                walk_bound(g@, d@, root, w);
-            }
-        }
-        assert forall|w: Seq<usize>| walk(g@, w) && w[0] == root
-            implies d[w.last() as int] <= w.len() - 1 by {
-            walk_bound(g@, d@, root, w);
-        }
+
     }
-    Some(Search { distances: d, parents: p, order: q })
+    let search = Search { distances: d, parents: p, order: q };
+    proof { search_is_complete(g@,root,search); }
+    Some(search)
 }
 
 /// Every complete endpoint byte value, independent of kind, origin or duplication.
 pub open spec fn endpoint_names(edges: Seq<UnionEdge>) -> Set<Seq<u8>> {
-    Set::new(|key: Seq<u8>| exists|i: int| 0 <= i < edges.len()
-        && ((#[trigger] edges[i]).edge.from_bytes() == key || edges[i].edge.to_bytes() == key))
+    indexed_keys(edges.len() as int, |_i: int| true, |i: int| edges[i].edge.from_bytes())
+        + indexed_keys(edges.len() as int, |_i: int| true, |i: int| edges[i].edge.to_bytes())
+}
+
+pub broadcast proof fn endpoint_names_membership(edges: Seq<UnionEdge>, key: Seq<u8>)
+    ensures (#[trigger] endpoint_names(edges).contains(key)) <==>
+        exists|i: int| 0 <= i < edges.len()
+        && ((#[trigger] edges[i]).edge.from_bytes() == key || edges[i].edge.to_bytes() == key),
+{
+    let selected0 = |_i: int| true;
+    let project0 = |i: int| edges[i].edge.from_bytes();
+    indexed_key_matches(edges.len() as int, selected0, project0, key);
+    let selected1 = |_i: int| true;
+    let project1 = |i: int| edges[i].edge.to_bytes();
+    indexed_key_matches(edges.len() as int, selected1, project1, key);
+    assert(endpoint_names(edges) == indexed_keys(edges.len() as int, selected0, project0) + indexed_keys(edges.len() as int, selected1, project1));
+    if indexed_keys(edges.len() as int, selected0, project0).contains(key) {
+        let i = choose|i: int| 0 <= i < edges.len() as int && selected0(i) && (#[trigger] project0(i)) == key;
+        assert(0 <= i < edges.len()
+        && ((edges[i]).edge.from_bytes() == key || edges[i].edge.to_bytes() == key));
+    }     else if indexed_keys(edges.len() as int, selected1, project1).contains(key) {
+        let i = choose|i: int| 0 <= i < edges.len() as int && selected1(i) && (#[trigger] project1(i)) == key;
+        assert(0 <= i < edges.len()
+        && ((edges[i]).edge.from_bytes() == key || edges[i].edge.to_bytes() == key));
+    } else if exists|i: int| 0 <= i < edges.len()
+        && ((#[trigger] edges[i]).edge.from_bytes() == key || edges[i].edge.to_bytes() == key) {
+        let i = choose|i: int| 0 <= i < edges.len()
+        && ((#[trigger] edges[i]).edge.from_bytes() == key || edges[i].edge.to_bytes() == key);
+        if project0(i) == key { assert(0 <= i < edges.len() as int && selected0(i) && (project0(i)) == key); }
+        if project1(i) == key { assert(0 <= i < edges.len() as int && selected1(i) && (project1(i)) == key); }
+    }
 }
 
 proof fn endpoint_names_push(edges: Seq<UnionEdge>, next: UnionEdge)
     ensures endpoint_names(edges.push(next))
         == endpoint_names(edges).insert(next.edge.from_bytes()).insert(next.edge.to_bytes()),
 {
+    broadcast use {endpoint_names_membership};
     assert forall|key: Seq<u8>| endpoint_names(edges.push(next)).contains(key)
         == endpoint_names(edges).insert(next.edge.from_bytes()).insert(next.edge.to_bytes()).contains(key) by {
         if endpoint_names(edges.push(next)).contains(key) {
@@ -2279,10 +2545,10 @@ proof fn endpoint_names_push(edges: Seq<UnionEdge>, next: UnionEdge)
 pub fn graph_names<'a>(edges: &'a [UnionEdge], roots: &[&'a str]) -> (out: Vec<&'a str>)
     ensures ordered_names(out@),
         name_members(out@) == endpoint_names(edges@) + name_members(roots@),
-        (endpoint_names(edges@) + name_members(roots@)).finite(),
         out.len() == (endpoint_names(edges@) + name_members(roots@)).len(),
         source_names_present(out@, edges@),
 {
+    broadcast use {name_members_membership, endpoint_names_membership};
     let mut supplied: Vec<&str> = Vec::new();
     let mut at: usize = 0;
     assert(endpoint_names(edges@.take(0)) =~= Set::<Seq<u8>>::empty());
@@ -2338,11 +2604,59 @@ pub struct Topology<'a> {
 }
 
 /// Compose exact name admission, typed source grouping and target/root indexing.
+pub open spec fn topology_edges(rows: Seq<Vec<&Edge>>) -> Set<Edge> {
+    indexed_union(rows.len() as int, |r: int| outgoing_members(rows[r]@))
+}
+
+proof fn row_in_topology(rows: Seq<Vec<&Edge>>, r: int)
+    requires 0 <= r < rows.len(),
+    ensures outgoing_members(rows[r]@).subset_of(topology_edges(rows)),
+{
+    let project = |k: int| outgoing_members(rows[k]@);
+    assert forall|e: Edge| outgoing_members(rows[r]@).contains(e) implies topology_edges(rows).contains(e) by {
+        indexed_union_matches(rows.len() as int, project, e);
+        assert(project(r).contains(e));
+    }
+}
+
+proof fn topology_edge_position(rows: Seq<Vec<&Edge>>, edge: Edge) -> (pos: (int, int))
+    requires topology_edges(rows).contains(edge),
+    ensures 0 <= pos.0 < rows.len(), 0 <= pos.1 < rows[pos.0].len(), *rows[pos.0]@[pos.1] == edge,
+{
+    let project = |k: int| outgoing_members(rows[k]@);
+    indexed_union_matches(rows.len() as int, project, edge);
+    let r = choose|k: int| 0 <= k < rows.len() && (#[trigger] project(k)).contains(edge);
+    let values = rows[r]@.map_values(|e: &Edge| *e);
+    let i = choose|i: int| 0 <= i < values.len() && (#[trigger] values[i]) == edge;
+    (r, i)
+}
+
+proof fn canonical_source_rows(names: Seq<&str>, rows: Seq<Vec<&Edge>>, edges: Seq<UnionEdge>)
+    requires ordered_names(names), rows.len() == names.len(),
+        forall|r: int| 0 <= r < rows.len() ==> source_row_matches(#[trigger] rows[r]@, edges, names[r].spec_bytes()),
+    ensures canonical_edges(topology_edges(rows)),
+{
+    reveal(source_row_matches);
+    let all = topology_edges(rows);
+    assert forall|left: Edge, right: Edge| all.contains(left) && all.contains(right)
+        && (#[trigger] left.key()) == (#[trigger] right.key()) implies left == right by {
+        let (r, i) = topology_edge_position(rows, left);
+        let (s, j) = topology_edge_position(rows, right);
+        let a = reference_edge_keys(rows[r]@);
+        let b = reference_edge_keys(rows[s]@);
+        assert(a[i] == left.key() && b[j] == right.key());
+        assert(a.to_set().contains(left.key()) && b.to_set().contains(right.key()));
+        assert(names[r].spec_bytes() == left.key().0 && names[s].spec_bytes() == right.key().0);
+        if r != s { byte_lt_strict(left.key().0, right.key().0); }
+        assert(r == s);
+        assert(i == j);
+    }
+}
+
 /// Every supplied endpoint/root is admitted, so neither internal lookup can fail.
 pub fn topology<'a>(edges: &'a [UnionEdge], roots: &[&'a str]) -> (out: Topology<'a>)
-    ensures ordered_names(out.names@),
+    ensures canonical_edges(topology_edges(out.edge_rows@)), ordered_names(out.names@),
         name_members(out.names@) == endpoint_names(edges@) + name_members(roots@),
-        (endpoint_names(edges@) + name_members(roots@)).finite(),
         out.names.len() == (endpoint_names(edges@) + name_members(roots@)).len(),
         out.edge_rows.len() == out.names.len(),
         forall|row: int| 0 <= row < out.edge_rows.len()
@@ -2353,6 +2667,7 @@ pub fn topology<'a>(edges: &'a [UnionEdge], roots: &[&'a str]) -> (out: Topology
             ==> edge_indices_match(out.names@, out.edge_rows@[row]@, #[trigger] out.indices.rows@[row]@),
         name_indices_match(out.names@, roots@, out.indices.roots@),
 {
+    broadcast use {name_members_membership, endpoint_names_membership};
     let names = graph_names(edges, roots);
     let edge_rows = source_rows(&names, edges).unwrap();
     proof {
@@ -2374,6 +2689,7 @@ pub fn topology<'a>(edges: &'a [UnionEdge], roots: &[&'a str]) -> (out: Topology
         assert(edge_names_present(names@, edge_rows@, roots@));
     }
     let indices = index_edges(&names, &edge_rows, roots).unwrap();
+    proof { canonical_source_rows(names@, edge_rows@, edges@); }
     Topology { names, edge_rows, indices }
 }
 
@@ -2650,7 +2966,9 @@ pub open spec fn encoded_fields(encoder: &impl SeedEncoder, node: Seq<char>, ref
 }
 
 pub fn insert_seed(seeds: &mut BTreeSet<Seed>, encoder: &impl SeedEncoder, node: String, reference: String, reason: &str)
-    ensures seeds@.map(|s: Seed| seed_fields(s)) == old(seeds)@.map(|s: Seed| seed_fields(s))
+    requires vstd::std_specs::btree::btree_set_inv(old(seeds)),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seeds)),
+           final(seeds)@.map(|s: Seed| seed_fields(s)) == old(seeds)@.map(|s: Seed| seed_fields(s))
         .insert(encoded_fields(encoder, node@, reference@, reason@)),
 {
     proof { seed_obeys_cmp(); }
@@ -2658,7 +2976,24 @@ pub fn insert_seed(seeds: &mut BTreeSet<Seed>, encoder: &impl SeedEncoder, node:
     let seed = Seed { id, node, reference, reason: reason.to_owned() };
     let ghost before = seeds@;
     proof { before.lemma_set_map_insert_commute(seed, |s: Seed| seed_fields(s)); }
-    seeds.insert(seed);
+    let inserted = seeds.insert(seed);
+    proof {
+        if !inserted {
+            use vstd::std_specs::cmp::OrdSpec;
+            let stored = choose|stored: Seed| before.contains(stored) && seed.cmp_spec(&stored) is Equal;
+            assert(seed.same(&stored));
+            vstd::utf8::encode_utf8_decode_utf8(seed.id@);
+            vstd::utf8::encode_utf8_decode_utf8(stored.id@);
+            vstd::utf8::encode_utf8_decode_utf8(seed.node@);
+            vstd::utf8::encode_utf8_decode_utf8(stored.node@);
+            vstd::utf8::encode_utf8_decode_utf8(seed.reference@);
+            vstd::utf8::encode_utf8_decode_utf8(stored.reference@);
+            vstd::utf8::encode_utf8_decode_utf8(seed.reason@);
+            vstd::utf8::encode_utf8_decode_utf8(stored.reason@);
+            assert(seed_fields(stored) == seed_fields(seed));
+            before.lemma_map_contains(|s: Seed| seed_fields(s), seed_fields(seed));
+        }
+    }
 }
 
 pub open spec fn delta_fields(encoder: &impl SeedEncoder, d: Delta) -> SeedFields {
@@ -2666,14 +3001,16 @@ pub open spec fn delta_fields(encoder: &impl SeedEncoder, d: Delta) -> SeedField
 }
 
 pub fn insert_delta_seeds(seeds: &mut BTreeSet<Seed>, delta: &[Delta], encoder: &impl SeedEncoder)
-    ensures seeds@.map(|s: Seed| seed_fields(s)) == old(seeds)@.map(|s: Seed| seed_fields(s))
+    requires vstd::std_specs::btree::btree_set_inv(old(seeds)),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seeds)),
+           final(seeds)@.map(|s: Seed| seed_fields(s)) == old(seeds)@.map(|s: Seed| seed_fields(s))
         + delta@.map_values(|d: Delta| delta_fields(encoder, d)).to_set(),
 {
     use vstd::string::StringExecFns;
     let ghost before = seeds@.map(|s: Seed| seed_fields(s));
     let mut at: usize = 0;
     while at < delta.len()
-        invariant at <= delta.len(), seeds@.map(|s: Seed| seed_fields(s)) == before
+        invariant vstd::std_specs::btree::btree_set_inv(seeds), at <= delta.len(), seeds@.map(|s: Seed| seed_fields(s)) == before
             + delta@.take(at as int).map_values(|d: Delta| delta_fields(encoder, d)).to_set(),
         decreases delta.len() - at,
     {
@@ -2707,14 +3044,16 @@ pub open spec fn record_seed_fields(encoder: &impl SeedEncoder, reference: Seq<c
 fn insert_record_seeds(
     seeds: &mut BTreeSet<Seed>, encoder: &impl SeedEncoder, reference: &str, targets: &impl RecordTargets,
 )
-    ensures seeds@.map(|seed: Seed| seed_fields(seed)) ==
+    requires vstd::std_specs::btree::btree_set_inv(old(seeds)),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seeds)),
+           final(seeds)@.map(|seed: Seed| seed_fields(seed)) ==
         old(seeds)@.map(|seed: Seed| seed_fields(seed)) + record_seed_fields(encoder, reference@, targets.targets()),
 {
     let ghost before = seeds@.map(|seed: Seed| seed_fields(seed));
     let rows = targets.target_rows();
     let ghost contents = rows@.map_values(|row: &String| *row);
     for i in 0..rows.len()
-        invariant contents == rows@.map_values(|row: &String| *row), contents == targets.targets(),
+        invariant vstd::std_specs::btree::btree_set_inv(seeds), contents == rows@.map_values(|row: &String| *row), contents == targets.targets(),
             seeds@.map(|seed: Seed| seed_fields(seed)) ==
                 before + record_seed_fields(encoder, reference@, contents.take(i as int)),
     {
@@ -2751,13 +3090,14 @@ pub fn register_record_change<T: RecordTargets>(
     fields: &mut Vec<String>, seeds: &mut BTreeSet<Seed>, encoder: &impl SeedEncoder, reference: &str,
     base: Option<(&str, &T)>, candidate: Option<(&str, &T)>,
 ) -> (changed: bool)
-    ensures
-        changed == (old(fields).len() != 0 || different_record_paths(base, candidate)),
+    requires vstd::std_specs::btree::btree_set_inv(old(seeds)),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seeds)),
+           changed == (old(fields).len() != 0 || different_record_paths(base, candidate)),
         if different_record_paths(base, candidate) {
-            fields.len() == old(fields).len() + 1 && fields@.drop_last() == old(fields)@
-                && fields@.last()@ == "/$registry_path"@
-        } else { fields@ == old(fields)@ },
-        seeds@.map(|seed: Seed| seed_fields(seed)) == old(seeds)@.map(|seed: Seed| seed_fields(seed))
+            final(fields).len() == old(fields).len() + 1 && final(fields)@.drop_last() == old(fields)@
+                && final(fields)@.last()@ == "/$registry_path"@
+        } else { final(fields)@ == old(fields)@ },
+        final(seeds)@.map(|seed: Seed| seed_fields(seed)) == old(seeds)@.map(|seed: Seed| seed_fields(seed))
             + if changed {
                 record_seed_fields(encoder, reference@, record_targets(base))
                 + record_seed_fields(encoder, reference@, record_targets(candidate))
@@ -2787,7 +3127,9 @@ pub fn register_record_change<T: RecordTargets>(
 }
 
 pub fn insert_edge_seeds(seeds: &mut BTreeSet<Seed>, encoder: &impl SeedEncoder, edge: &Edge, reference: &str)
-    ensures seeds@.map(|s: Seed| seed_fields(s)) == old(seeds)@.map(|s: Seed| seed_fields(s))
+    requires vstd::std_specs::btree::btree_set_inv(old(seeds)),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seeds)),
+           final(seeds)@.map(|s: Seed| seed_fields(s)) == old(seeds)@.map(|s: Seed| seed_fields(s))
         .insert(encoded_fields(encoder, edge.from@, reference@, "edge-change"@))
         .insert(encoded_fields(encoder, edge.to@, reference@, "edge-change"@)),
 {
@@ -2797,8 +3139,28 @@ pub fn insert_edge_seeds(seeds: &mut BTreeSet<Seed>, encoder: &impl SeedEncoder,
 
 /// Preserve the node field and position of every actual Seed, including duplicates.
 pub open spec fn seed_node_names(seeds: Seq<Seed>) -> Set<Seq<u8>> {
-    Set::new(|key: Seq<u8>| exists|at: int| 0 <= at < seeds.len()
-        && (#[trigger] seeds[at]).key().1 == key)
+    indexed_keys(seeds.len() as int, |_i: int| true, |i: int| seeds[i].key().1)
+}
+
+pub broadcast proof fn seed_node_names_membership(seeds: Seq<Seed>, key: Seq<u8>)
+    ensures (#[trigger] seed_node_names(seeds).contains(key)) <==>
+        exists|at: int| 0 <= at < seeds.len()
+        && (#[trigger] seeds[at]).key().1 == key,
+{
+    let selected = |_i: int| true;
+    let project = |i: int| seeds[i].key().1;
+    indexed_key_matches(seeds.len() as int, selected, project, key);
+    assert(seed_node_names(seeds) == indexed_keys(seeds.len() as int, selected, project));
+    if indexed_keys(seeds.len() as int, selected, project).contains(key) {
+        let at = choose|at: int| 0 <= at < seeds.len() as int && selected(at) && (#[trigger] project(at)) == key;
+        assert(0 <= at < seeds.len()
+        && (seeds[at]).key().1 == key);
+    } else if exists|at: int| 0 <= at < seeds.len()
+        && (#[trigger] seeds[at]).key().1 == key {
+        let at = choose|at: int| 0 <= at < seeds.len()
+        && (#[trigger] seeds[at]).key().1 == key;
+        assert(0 <= at < seeds.len() as int && selected(at) && (project(at)) == key);
+    }
 }
 
 pub fn seed_roots<'a>(seeds: &'a [Seed]) -> (out: Vec<&'a str>)
@@ -2807,6 +3169,7 @@ pub fn seed_roots<'a>(seeds: &'a [Seed]) -> (out: Vec<&'a str>)
             ==> (#[trigger] out@[at]).spec_bytes() == seeds@[at].key().1,
         name_members(out@) == seed_node_names(seeds@),
 {
+    broadcast use {name_members_membership, seed_node_names_membership};
     let mut out: Vec<&str> = Vec::with_capacity(seeds.len());
     let mut at: usize = 0;
     while at < seeds.len()
@@ -2834,9 +3197,8 @@ pub fn seed_roots<'a>(seeds: &'a [Seed]) -> (out: Vec<&'a str>)
 
 /// Construct the actual graph directly from Seeds and preserve every root position.
 pub fn seed_topology<'a>(edges: &'a [UnionEdge], seeds: &'a [Seed]) -> (out: Topology<'a>)
-    ensures ordered_names(out.names@),
+    ensures canonical_edges(topology_edges(out.edge_rows@)), ordered_names(out.names@),
         name_members(out.names@) == endpoint_names(edges@) + seed_node_names(seeds@),
-        (endpoint_names(edges@) + seed_node_names(seeds@)).finite(),
         out.names.len() == (endpoint_names(edges@) + seed_node_names(seeds@)).len(),
         out.edge_rows.len() == out.names.len(),
         forall|row: int| 0 <= row < out.edge_rows.len()
@@ -2851,6 +3213,7 @@ pub fn seed_topology<'a>(edges: &'a [UnionEdge], seeds: &'a [Seed]) -> (out: Top
             index < out.names.len() && out.names@[index as int].spec_bytes() == seeds@[at].key().1
         },
 {
+    broadcast use {name_members_membership, endpoint_names_membership, seed_node_names_membership};
     let roots = seed_roots(seeds);
     let out = topology(edges, &roots);
     assert forall|at: int| 0 <= at < seeds.len() implies {
@@ -3357,11 +3720,41 @@ pub open spec fn predecessor_keys(rows: Seq<Predecessor>) -> Seq<PredecessorKey>
 pub open spec fn searched_predecessors(
     names: Seq<&str>, edge_rows: Seq<Vec<&Edge>>, search: Search, end: int,
 ) -> Set<PredecessorKey> {
-    Set::new(|entry: PredecessorKey| exists|v: int| 0 <= v < end && v < names.len()
+    indexed_keys(end, |v: int| v < names.len() && search.distances@[v] < names.len(),
+        |v: int| (names[v].spec_bytes(), slot_key(edge_rows, search.parents@[v])))
+}
+
+pub broadcast proof fn searched_predecessors_membership(names: Seq<&str>, edge_rows: Seq<Vec<&Edge>>, search: Search, end: int, entry: PredecessorKey)
+    ensures (#[trigger] searched_predecessors(names, edge_rows, search, end).contains(entry)) <==>
+        exists|v: int| 0 <= v < end && v < names.len()
         && search.distances@[v] < names.len() && entry == (
             (#[trigger] names[v]).spec_bytes(),
             slot_key(edge_rows, search.parents@[v]),
-        ))
+        ),
+{
+    let selected = |v: int| v < names.len() && search.distances@[v] < names.len();
+    let project = |v: int| (names[v].spec_bytes(), slot_key(edge_rows, search.parents@[v]));
+    indexed_key_matches(end, selected, project, entry);
+    assert(searched_predecessors(names, edge_rows, search, end) == indexed_keys(end, selected, project));
+    if indexed_keys(end, selected, project).contains(entry) {
+        let v = choose|v: int| 0 <= v < end && selected(v) && (#[trigger] project(v)) == entry;
+        assert(0 <= v < end && v < names.len()
+        && search.distances@[v] < names.len() && entry == (
+            (names[v]).spec_bytes(),
+            slot_key(edge_rows, search.parents@[v]),
+        ));
+    } else if exists|v: int| 0 <= v < end && v < names.len()
+        && search.distances@[v] < names.len() && entry == (
+            (#[trigger] names[v]).spec_bytes(),
+            slot_key(edge_rows, search.parents@[v]),
+        ) {
+        let v = choose|v: int| 0 <= v < end && v < names.len()
+        && search.distances@[v] < names.len() && entry == (
+            (#[trigger] names[v]).spec_bytes(),
+            slot_key(edge_rows, search.parents@[v]),
+        );
+        assert(0 <= v < end && selected(v) && (project(v)) == entry);
+    }
 }
 
 /// Materialize only reached rows in inventory order. Exact typed parent slots
@@ -3378,6 +3771,7 @@ pub fn predecessors_from_search(names: &[&str], edge_rows: &[Vec<&Edge>], search
     ensures predecessor_keys(out.view()).to_set() == searched_predecessors(names@, edge_rows@, *search, names.len() as int),
         ordered_predecessors(out.view()),
 {
+    broadcast use {searched_predecessors_membership};
     let mut rows: Vec<Predecessor> = Vec::new();
     let mut at: usize = 0;
     assert(searched_predecessors(names@, edge_rows@, *search, 0) =~= Set::<PredecessorKey>::empty());
@@ -3405,6 +3799,19 @@ pub fn predecessors_from_search(names: &[&str], edge_rows: &[Vec<&Edge>], search
                 let next = (names@[at as int].spec_bytes(), slot_key(edge_rows@, search.parents@[at as int]));
                 assert(predecessor_keys(rows@) =~= predecessor_keys(before).push(next));
                 predecessor_keys(before).lemma_push_to_set_commute(next);
+                assert forall|entry: PredecessorKey| searched_predecessors(names@, edge_rows@, *search, at as int + 1).contains(entry) == (searched_predecessors(names@, edge_rows@, *search, at as int).contains(entry) || entry == next) by {
+                    searched_predecessors_membership(names@, edge_rows@, *search, at as int + 1, entry);
+                    searched_predecessors_membership(names@, edge_rows@, *search, at as int, entry);
+                    if searched_predecessors(names@, edge_rows@, *search, at as int + 1).contains(entry) {
+                        let v = choose|v: int| 0 <= v < at as int + 1 && v < names.len()
+                            && search.distances@[v] < names.len() && entry == ((#[trigger] names@[v]).spec_bytes(), slot_key(edge_rows@, search.parents@[v]));
+                        if v < at { assert(searched_predecessors(names@, edge_rows@, *search, at as int).contains(entry)); }
+                    } else if searched_predecessors(names@, edge_rows@, *search, at as int).contains(entry) {
+                        let v = choose|v: int| 0 <= v < at as int && v < names.len()
+                            && search.distances@[v] < names.len() && entry == ((#[trigger] names@[v]).spec_bytes(), slot_key(edge_rows@, search.parents@[v]));
+                        assert(searched_predecessors(names@, edge_rows@, *search, at as int + 1).contains(entry));
+                    }
+                }
                 assert(searched_predecessors(names@, edge_rows@, *search, at as int + 1) =~=
                     searched_predecessors(names@, edge_rows@, *search, at as int).insert(next));
                 assert forall|i: int, j: int| 0 <= i < j < rows.len()
@@ -3413,6 +3820,19 @@ pub fn predecessors_from_search(names: &[&str], edge_rows: &[Vec<&Edge>], search
                 }
             }
         } else {
+            assert forall|entry: PredecessorKey| searched_predecessors(names@, edge_rows@, *search, at as int + 1).contains(entry) == (searched_predecessors(names@, edge_rows@, *search, at as int).contains(entry)) by {
+                searched_predecessors_membership(names@, edge_rows@, *search, at as int + 1, entry);
+                searched_predecessors_membership(names@, edge_rows@, *search, at as int, entry);
+                if searched_predecessors(names@, edge_rows@, *search, at as int + 1).contains(entry) {
+                    let v = choose|v: int| 0 <= v < at as int + 1 && v < names.len()
+                        && search.distances@[v] < names.len() && entry == ((#[trigger] names@[v]).spec_bytes(), slot_key(edge_rows@, search.parents@[v]));
+                    if v < at { assert(searched_predecessors(names@, edge_rows@, *search, at as int).contains(entry)); }
+                } else if searched_predecessors(names@, edge_rows@, *search, at as int).contains(entry) {
+                    let v = choose|v: int| 0 <= v < at as int && v < names.len()
+                        && search.distances@[v] < names.len() && entry == ((#[trigger] names@[v]).spec_bytes(), slot_key(edge_rows@, search.parents@[v]));
+                    assert(searched_predecessors(names@, edge_rows@, *search, at as int + 1).contains(entry));
+                }
+            }
             assert(searched_predecessors(names@, edge_rows@, *search, at as int + 1) =~=
                 searched_predecessors(names@, edge_rows@, *search, at as int));
         }
@@ -3567,10 +3987,10 @@ impl CauseSet {
     }
 
     pub fn insert(&mut self, name: &str) -> (added: bool)
-        ensures self.keys().to_set() == old(self).keys().to_set().insert(name.spec_bytes()),
+        ensures final(self).keys().to_set() == old(self).keys().to_set().insert(name.spec_bytes()),
             added == !old(self).keys().to_set().contains(name.spec_bytes()),
-            self.keys().len() == old(self).keys().len() + if added { 1int } else { 0int },
-            !added ==> self.view() == old(self).view(),
+            final(self).keys().len() == old(self).keys().len() + if added { 1int } else { 0int },
+            !added ==> final(self).view() == old(self).view(),
     {
         proof { use_type_invariant(&*self); reveal(cause_keys); reveal(ordered_causes); }
         let ghost before = self.names@;
@@ -3682,79 +4102,248 @@ pub open spec fn edge_causes(rows: Map<Edge, CauseSet>, edge: Edge) -> Set<Seq<u
     if rows.contains_key(edge) { rows[edge].keys().to_set() } else { Set::empty() }
 }
 
+#[cfg(verus_keep_ghost)]
+impl vstd::view::DeepView for Edge {
+    type V = EdgeKey;
+    open spec fn deep_view(&self) -> EdgeKey { self.key() }
+}
+
+#[cfg(verus_keep_ghost)]
+impl vstd::view::DeepView for CauseSet {
+    type V = Seq<String>;
+    open spec fn deep_view(&self) -> Seq<String> { self.view() }
+}
+
+pub open spec fn canonical_edges(edges: Set<Edge>) -> bool {
+    forall|left: Edge, right: Edge| edges.contains(left) && edges.contains(right)
+        && (#[trigger] left.key()) == (#[trigger] right.key()) ==> left == right
+}
+
+pub open spec fn edge_key_causes(rows: Map<EdgeKey, Seq<String>>, key: EdgeKey) -> Set<Seq<u8>> {
+    if rows.contains_key(key) { cause_keys(rows[key]).to_set() } else { Set::empty() }
+}
+
+proof fn edge_key_comparison()
+    ensures vstd::laws_cmp::obeys_cmp::<Edge>(), vstd::laws_cmp::obeys_cmp_deep_eq::<Edge>(),
+{
+    use vstd::std_specs::cmp::OrdSpec;
+    edge_obeys_cmp();
+    assert forall|left: Edge, right: Edge| left.cmp_spec(&right) is Equal
+        <==> left.deep_view() == right.deep_view() by {
+        match left.kind {
+            EdgeKind::Compile => {}, EdgeKind::BuildInput => {}, EdgeKind::RuntimeInput => {},
+            EdgeKind::TestExecution => {}, EdgeKind::JudgeTrigger => {},
+        }
+    }
+}
+
+fn merge_edge_cause(rows: &mut BTreeMap<Edge, CauseSet>, edge: &Edge, cause: &str)
+    requires vstd::std_specs::btree::btree_map_inv(old(rows)),
+    ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
+        final(rows)@.contains_key(*edge),
+        final(rows)@[ *edge ].keys().to_set() == edge_key_causes(old(rows).deep_view(), edge.key()).insert(cause.spec_bytes()),
+        final(rows).deep_view() == old(rows).deep_view().insert(edge.key(), final(rows)@[ *edge ].view()),
+        final(rows)@.dom().subset_of(old(rows)@.dom().insert(*edge)),
+        (forall|prior: Edge| old(rows)@.contains_key(prior) && (#[trigger] prior.key()) == edge.key()
+            ==> prior == *edge) ==> final(rows)@ == old(rows)@.insert(*edge, final(rows)@[ *edge ]),
+{
+    #[cfg(verus_keep_ghost)]
+    use vstd::std_specs::cmp::OrdSpec;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { edge_key_comparison(); }
+    let ghost old_map = rows@;
+    let ghost old_keys = rows.deep_view();
+    let removed = rows.remove(edge);
+    let ghost remaining = rows@;
+    let mut causes = match removed {
+        Some(causes) => causes,
+        None => CauseSet::default(),
+    };
+    assert(causes.keys().to_set() == edge_key_causes(old_keys, edge.key()));
+    causes.insert(cause);
+    let replace = rows.insert(edge.clone(), causes);
+    proof {
+        if replace is Some {
+            let other = choose|k: Edge| remaining.contains_key(k) && edge.cmp_spec(&k) is Equal;
+            assert(other.key() == edge.key());
+        }
+        assert(replace is None);
+        assert(rows@ == remaining.insert(*edge, causes));
+        if removed is Some {
+            let stored = choose|k: Edge| old_map.contains_key(k) && edge.cmp_spec(&k) is Equal
+                && old_map[k] == removed.unwrap() && remaining == old_map.remove(k);
+            assert(stored.key() == edge.key());
+            if stored == *edge { assert(rows@ =~= old_map.insert(*edge, causes)); }
+        }
+    }
+}
+
 /// 真实遍历状态更新：只为提供的完整边键增加本次起点 ID。
+
+proof fn canonical_lookup(map: &BTreeMap<Edge, CauseSet>, eligible: Set<Edge>, edge: Edge)
+    requires vstd::std_specs::btree::btree_map_inv(map), canonical_edges(eligible),
+        map@.dom().subset_of(eligible), eligible.contains(edge),
+    ensures map.deep_view().contains_key(edge.key()) == map@.contains_key(edge),
+        edge_key_causes(map.deep_view(), edge.key()) == edge_causes(map@, edge),
+        map@.contains_key(edge) ==> map.deep_view()[edge.key()] == map@[edge].view(),
+{
+    edge_key_comparison();
+    reveal(vstd::std_specs::btree::btree_map_deep_view_impl);
+    let project = |k: Edge| k.deep_view();
+    map@.dom().lemma_map_contains(project, edge.key());
+    assert(map.deep_view().dom() == map@.dom().map(project));
+    if map@.contains_key(edge) { assert(project(edge) == edge.key()); }
+    if map.deep_view().contains_key(edge.key()) {
+        let k = choose|k: Edge| map@.contains_key(k) && (#[trigger] k.deep_view()) == edge.key();
+        assert(eligible.contains(k));
+        assert(k == edge);
+    }
+}
+
+pub open spec fn edge_keys(edges: Set<Edge>) -> Set<EdgeKey> {
+    edges.map(|e: Edge| e.key())
+}
+
+proof fn outgoing_projection(row: Seq<&Edge>)
+    ensures edge_keys(outgoing_members(row)) == reference_edge_keys(row).to_set(),
+{
+    let edges = row.map_values(|e: &Edge| *e);
+    edges.lemma_to_set_map_commutes(|e: Edge| e.key());
+    assert(edges.map_values(|e: Edge| e.key()) =~= reference_edge_keys(row));
+}
+
+proof fn canonical_members(edges: Set<Edge>, eligible: Set<Edge>, edge: Edge)
+    requires canonical_edges(eligible), edges.subset_of(eligible), eligible.contains(edge),
+    ensures edge_keys(edges).contains(edge.key()) == edges.contains(edge),
+{
+    let project = |e: Edge| e.key();
+    edges.lemma_map_contains(project, edge.key());
+    if edge_keys(edges).contains(edge.key()) {
+        let e = choose|e: Edge| edges.contains(e) && edge.key() == project(e);
+        assert(eligible.contains(e));
+        assert(e == edge);
+    } else if edges.contains(edge) { assert(project(edge) == edge.key()); }
+}
+
+proof fn lift_canonical_merge(initial: &BTreeMap<Edge, CauseSet>, result: &BTreeMap<Edge, CauseSet>,
+    added: Set<Edge>, cause: &str)
+    requires vstd::std_specs::btree::btree_map_inv(initial), vstd::std_specs::btree::btree_map_inv(result),
+        canonical_edges(initial@.dom() + added),
+        result@.dom().subset_of(initial@.dom() + added),
+        result.deep_view().dom() == initial.deep_view().dom() + edge_keys(added),
+        forall|key: EdgeKey| #[trigger] edge_key_causes(result.deep_view(), key)
+            == edge_key_causes(initial.deep_view(), key) + if edge_keys(added).contains(key)
+                { set![cause.spec_bytes()] } else { Set::empty() },
+        forall|key: EdgeKey| initial.deep_view().contains_key(key) && !edge_keys(added).contains(key)
+            ==> result.deep_view()[key] == initial.deep_view()[key],
+    ensures result@.dom() == initial@.dom() + added,
+        forall|e: Edge| #[trigger] edge_causes(result@, e) == edge_causes(initial@, e)
+            + if added.contains(e) { set![cause.spec_bytes()] } else { Set::empty() },
+        forall|e: Edge| initial@.contains_key(e) && !added.contains(e)
+            ==> result@[e].view() == initial@[e].view(),
+{
+    let eligible = initial@.dom() + added;
+    assert forall|e: Edge| #[trigger] eligible.contains(e) implies {
+        &&& result@.contains_key(e)
+        &&& edge_causes(result@, e) == edge_causes(initial@, e)
+            + if added.contains(e) { set![cause.spec_bytes()] } else { Set::empty() }
+        &&& initial@.contains_key(e) && !added.contains(e)
+            ==> result@[e].view() == initial@[e].view()
+    } by {
+        canonical_lookup(initial, eligible, e);
+        canonical_lookup(result, eligible, e);
+        canonical_members(added, eligible, e);
+    }
+    assert(result@.dom() =~= eligible);
+    assert forall|e: Edge| edge_causes(result@, e) == edge_causes(initial@, e)
+        + if added.contains(e) { set![cause.spec_bytes()] } else { Set::empty() } by {
+        if !eligible.contains(e) { assert(!initial@.contains_key(e) && !result@.contains_key(e)); }
+    }
+    assert forall|e: Edge| initial@.contains_key(e) && !added.contains(e)
+        implies result@[e].view() == initial@[e].view() by { assert(eligible.contains(e)); }
+
+}
+
 pub fn merge_traversed_causes(
     rows: &mut BTreeMap<Edge, CauseSet>, outgoing: &[&Edge], cause: &str,
 )
-    ensures rows@.dom() == old(rows)@.dom() + outgoing_members(outgoing@),
-        forall|edge: Edge| #[trigger] edge_causes(rows@, edge)
+    requires vstd::std_specs::btree::btree_map_inv(old(rows)),
+    ensures outgoing.len() == 0 ==> final(rows)@ == old(rows)@,
+        vstd::std_specs::btree::btree_map_inv(final(rows)),
+        final(rows).deep_view().dom() == old(rows).deep_view().dom() + reference_edge_keys(outgoing@).to_set(),
+        forall|key: EdgeKey| #[trigger] edge_key_causes(final(rows).deep_view(), key)
+            == edge_key_causes(old(rows).deep_view(), key) + if reference_edge_keys(outgoing@).to_set().contains(key) {
+                set![cause.spec_bytes()] } else { Set::empty() },
+        forall|key: EdgeKey| old(rows).deep_view().contains_key(key) && !reference_edge_keys(outgoing@).to_set().contains(key)
+            ==> final(rows).deep_view()[key] == old(rows).deep_view()[key],
+        final(rows)@.dom().subset_of(old(rows)@.dom() + outgoing_members(outgoing@)),
+        canonical_edges(old(rows)@.dom() + outgoing_members(outgoing@)) ==> {
+            &&& final(rows)@.dom() == old(rows)@.dom() + outgoing_members(outgoing@)
+            &&& forall|edge: Edge| #[trigger] edge_causes(final(rows)@, edge)
             == edge_causes(old(rows)@, edge) + if outgoing_members(outgoing@).contains(edge) {
                 Set::empty().insert(cause.spec_bytes())
-            } else { Set::empty() },
-        forall|edge: Edge| old(rows)@.contains_key(edge)
+            } else { Set::empty() }
+            &&& forall|edge: Edge| old(rows)@.contains_key(edge)
             && !outgoing_members(outgoing@).contains(edge)
-            ==> rows@[edge].view() == old(rows)@[edge].view(),
+            ==> final(rows)@[edge].view() == old(rows)@[edge].view()
+        },
 {
-    proof { edge_obeys_cmp(); }
-    broadcast use vstd::std_specs::btree::axiom_maps_deref_key_to_value;
-    broadcast use vstd::std_specs::btree::axiom_contains_deref_key;
-    broadcast use vstd::std_specs::btree::axiom_deref_key_removed;
+    if outgoing.is_empty() {
+        proof { assert(outgoing_members(outgoing@) =~= Set::<Edge>::empty());
+            assert(reference_edge_keys(outgoing@).to_set() =~= Set::<EdgeKey>::empty()); }
+        return;
+    }
+    proof { edge_key_comparison(); }
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let ghost before = rows@;
+    let ghost initial = *rows;
+    let ghost initial_keys = rows.deep_view();
+    let ghost eligible = before.dom() + outgoing_members(outgoing@);
     let mut at: usize = 0;
     while at < outgoing.len()
-        invariant at <= outgoing.len(), vstd::laws_cmp::obeys_cmp::<Edge>(),
-            rows@.dom() == before.dom() + outgoing_members(outgoing@.take(at as int)),
-            forall|edge: Edge| #[trigger] edge_causes(rows@, edge)
-                == edge_causes(before, edge) + if outgoing_members(outgoing@.take(at as int)).contains(edge) {
-                    Set::empty().insert(cause.spec_bytes())
-                } else { Set::empty() },
-            forall|edge: Edge| before.contains_key(edge)
-                && !outgoing_members(outgoing@.take(at as int)).contains(edge)
-                ==> rows@[edge].view() == before[edge].view(),
+        invariant at <= outgoing.len(), vstd::std_specs::btree::btree_map_inv(rows),
+            rows@.dom().subset_of(eligible), outgoing_members(outgoing@).subset_of(eligible),
+            rows.deep_view().dom() == initial_keys.dom() + reference_edge_keys(outgoing@.take(at as int)).to_set(),
+            forall|key: EdgeKey| #[trigger] edge_key_causes(rows.deep_view(), key) == edge_key_causes(initial_keys, key)
+                + if reference_edge_keys(outgoing@.take(at as int)).to_set().contains(key) { set![cause.spec_bytes()] } else { Set::empty() },
+            forall|key: EdgeKey| initial_keys.contains_key(key) && !reference_edge_keys(outgoing@.take(at as int)).to_set().contains(key)
+                ==> rows.deep_view()[key] == initial_keys[key],
         decreases outgoing.len() - at,
     {
         let edge = outgoing[at];
         let ghost previous = rows@;
-        let mut causes = match rows.remove(edge) {
-            Some(causes) => causes,
-            None => CauseSet::default(),
-        };
-        assert(causes.keys().to_set() == edge_causes(previous, *edge));
-        causes.insert(cause);
-        rows.insert(edge.clone(), causes);
+        let ghost previous_keys = rows.deep_view();
+        proof {
+            assert(outgoing_members(outgoing@).contains(*edge)) by {
+                assert(outgoing@.map_values(|e: &Edge| *e)[at as int] == *edge);
+            }
+        }
+        merge_edge_cause(rows, edge, cause);
         proof {
             let prefix = outgoing@.take(at as int);
-            assert(outgoing@.take(at as int + 1) =~= prefix.push(edge));
-            assert(prefix.push(edge).map_values(|e: &Edge| *e)
-                =~= prefix.map_values(|e: &Edge| *e).push(*edge));
-            prefix.map_values(|e: &Edge| *e).lemma_push_to_set_commute(*edge);
-            assert(outgoing_members(outgoing@.take(at as int + 1))
-                =~= outgoing_members(prefix).insert(*edge));
-            assert(rows@.dom() =~= before.dom() + outgoing_members(outgoing@.take(at as int + 1)));
-            assert forall|key: Edge| #[trigger] edge_causes(rows@, key)
-                == edge_causes(before, key) + if outgoing_members(outgoing@.take(at as int + 1)).contains(key) {
-                    Set::empty().insert(cause.spec_bytes())
-                } else { Set::empty() } by {
-                assert(edge_causes(previous, key) == edge_causes(before, key)
-                    + if outgoing_members(prefix).contains(key) {
-                        Set::empty().insert(cause.spec_bytes())
-                    } else { Set::empty() });
-                assert(outgoing_members(outgoing@.take(at as int + 1)).contains(key)
-                    == (outgoing_members(prefix).contains(key) || key == *edge));
-                if key == *edge {
-                    assert(edge_causes(rows@, key) == edge_causes(previous, key).insert(cause.spec_bytes()));
-                    assert(edge_causes(previous, key).insert(cause.spec_bytes())
-                        =~= edge_causes(before, key) + Set::empty().insert(cause.spec_bytes()));
+            let keys = reference_edge_keys(prefix);
+            assert(reference_edge_keys(outgoing@.take(at as int + 1)) =~= keys.push(edge.key()));
+            keys.lemma_push_to_set_commute(edge.key());
+            assert forall|key: EdgeKey| edge_key_causes(rows.deep_view(), key) == edge_key_causes(initial_keys, key)
+                + if keys.push(edge.key()).to_set().contains(key) { set![cause.spec_bytes()] } else { Set::empty() } by {
+                assert(edge_key_causes(previous_keys, key) == edge_key_causes(initial_keys, key)
+                    + if keys.to_set().contains(key) { set![cause.spec_bytes()] } else { Set::empty() });
+                if key == edge.key() {
+                    assert(edge_key_causes(rows.deep_view(), key) == edge_key_causes(previous_keys, key).insert(cause.spec_bytes()));
+                    assert(edge_key_causes(previous_keys, key).insert(cause.spec_bytes()) =~=
+                        edge_key_causes(initial_keys, key) + set![cause.spec_bytes()]);
                 } else {
-                    assert(rows@.contains_key(key) == previous.contains_key(key));
-                    assert(previous.contains_key(key) ==> rows@[key] == previous[key]);
-                    assert(edge_causes(rows@, key) == edge_causes(previous, key));
+                    assert(edge_key_causes(rows.deep_view(), key) == edge_key_causes(previous_keys, key));
                 }
             }
         }
         at += 1;
     }
     assert(outgoing@.take(at as int) =~= outgoing@);
+    proof {
+        outgoing_projection(outgoing@);
+        if canonical_edges(eligible) { lift_canonical_merge(&initial, rows, outgoing_members(outgoing@), cause); }
+    }
 }
 
 /// 实际遍历记录；编码和诊断继续使用原外部派生接口。
@@ -3938,13 +4527,33 @@ pub open spec fn row_indices(rows: Seq<ReachedRow>) -> Set<usize> {
 }
 
 pub open spec fn row_edges(rows: Seq<ReachedRow>) -> Set<Edge> {
-    Set::new(|edge: Edge| exists|i: int| 0 <= i < rows.len()
-        && outgoing_members((#[trigger] rows[i]).outgoing@).contains(edge))
+    indexed_union(rows.len() as int, |i: int| outgoing_members(rows[i].outgoing@))
+}
+
+pub broadcast proof fn row_edges_membership(rows: Seq<ReachedRow>, edge: Edge)
+    ensures (#[trigger] row_edges(rows).contains(edge)) <==>
+        exists|i: int| 0 <= i < rows.len()
+        && outgoing_members((#[trigger] rows[i]).outgoing@).contains(edge),
+{
+    let project = |i: int| outgoing_members(rows[i].outgoing@);
+    indexed_union_matches(rows.len() as int, project, edge);
+    assert(row_edges(rows) == indexed_union(rows.len() as int, project));
+    if indexed_union(rows.len() as int, project).contains(edge) {
+        let i = choose|i: int| 0 <= i < rows.len() as int && (#[trigger] project(i)).contains(edge);
+        assert(0 <= i < rows.len()
+        && outgoing_members((rows[i]).outgoing@).contains(edge));
+    } else if exists|i: int| 0 <= i < rows.len()
+        && outgoing_members((#[trigger] rows[i]).outgoing@).contains(edge) {
+        let i = choose|i: int| 0 <= i < rows.len()
+        && outgoing_members((#[trigger] rows[i]).outgoing@).contains(edge);
+        assert(0 <= i < rows.len() as int && (project(i)).contains(edge));
+    }
 }
 
 proof fn push_row_edges(rows: Seq<ReachedRow>, row: ReachedRow)
     ensures row_edges(rows.push(row)) == row_edges(rows) + outgoing_members(row.outgoing@),
 {
+    broadcast use {row_edges_membership};
     assert forall|edge: Edge| row_edges(rows.push(row)).contains(edge) ==
         (row_edges(rows).contains(edge) || outgoing_members(row.outgoing@).contains(edge)) by {
         if row_edges(rows.push(row)).contains(edge) {
@@ -3966,34 +4575,71 @@ pub open spec fn node_causes(nodes: Map<usize, CauseSet>, node: usize) -> Set<Se
 
 /// Merge the FIFO rows from one seed into the sparse set of reached nodes.
 /// Rows carry the index into the topology's ordered, unique node names.
+pub open spec fn accumulated_causes(before: Map<EdgeKey, Seq<String>>, after: Map<EdgeKey, Seq<String>>,
+    added: Set<EdgeKey>, cause: Seq<u8>) -> bool {
+    &&& after.dom() == before.dom() + added
+    &&& forall|key: EdgeKey| #[trigger] edge_key_causes(after, key) == edge_key_causes(before, key)
+        + if added.contains(key) { set![cause] } else { Set::empty() }
+    &&& forall|key: EdgeKey| before.contains_key(key) && !added.contains(key) ==> after[key] == before[key]
+}
+
+proof fn compose_causes(before: Map<EdgeKey, Seq<String>>, interim: Map<EdgeKey, Seq<String>>,
+    after: Map<EdgeKey, Seq<String>>, previous: Set<EdgeKey>, added: Set<EdgeKey>, cause: Seq<u8>)
+    requires accumulated_causes(before, interim, previous, cause), accumulated_causes(interim, after, added, cause),
+    ensures accumulated_causes(before, after, previous + added, cause),
+{
+    assert(after.dom() =~= before.dom() + (previous + added));
+    assert forall|key: EdgeKey| edge_key_causes(after, key) == edge_key_causes(before, key)
+        + if (previous + added).contains(key) { set![cause] } else { Set::empty() } by {
+        assert(edge_key_causes(interim, key) == edge_key_causes(before, key)
+            + if previous.contains(key) { set![cause] } else { Set::empty() });
+        assert(edge_key_causes(after, key) == edge_key_causes(interim, key)
+            + if added.contains(key) { set![cause] } else { Set::empty() });
+        if added.contains(key) && previous.contains(key) {
+            assert((edge_key_causes(before, key) + set![cause]) + set![cause] =~= edge_key_causes(before, key) + set![cause]);
+        }
+    }
+}
+
 pub fn merge_propagation(
     nodes: &mut BTreeMap<usize, CauseSet>, traversed: &mut BTreeMap<Edge, CauseSet>,
     rows: &[ReachedRow], cause: &str,
 )
-    ensures traversed@.dom() == old(traversed)@.dom() + row_edges(rows@),
-        forall|edge: Edge| #[trigger] edge_causes(traversed@, edge)
-            == edge_causes(old(traversed)@, edge) + if row_edges(rows@).contains(edge) {
-                Set::empty().insert(cause.spec_bytes())
-            } else { Set::empty() },
-        nodes@.dom() == old(nodes)@.dom() + row_indices(rows@),
-        forall|node: usize| #[trigger] node_causes(nodes@, node)
+    requires vstd::std_specs::btree::btree_map_inv(old(nodes)), vstd::std_specs::btree::btree_map_inv(old(traversed)),
+    ensures vstd::std_specs::btree::btree_map_inv(final(nodes)), vstd::std_specs::btree::btree_map_inv(final(traversed)),
+        accumulated_causes(old(traversed).deep_view(), final(traversed).deep_view(), edge_keys(row_edges(rows@)), cause.spec_bytes()),
+        final(traversed)@.dom().subset_of(old(traversed)@.dom() + row_edges(rows@)),
+        canonical_edges(old(traversed)@.dom() + row_edges(rows@)) ==> {
+            &&& final(traversed)@.dom() == old(traversed)@.dom() + row_edges(rows@)
+            &&& forall|edge: Edge| #[trigger] edge_causes(final(traversed)@, edge)
+                == edge_causes(old(traversed)@, edge) + if row_edges(rows@).contains(edge) {
+                    set![cause.spec_bytes()] } else { Set::empty() }
+        },
+        final(nodes)@.dom() == old(nodes)@.dom() + row_indices(rows@),
+        forall|node: usize| #[trigger] node_causes(final(nodes)@, node)
             == node_causes(old(nodes)@, node) + if row_indices(rows@).contains(node) {
                 Set::empty().insert(cause.spec_bytes())
             } else { Set::empty() },
 {
-    broadcast use vstd::std_specs::btree::axiom_maps_deref_key_to_value;
-    broadcast use vstd::std_specs::btree::axiom_contains_deref_key;
-    broadcast use vstd::std_specs::btree::axiom_deref_key_removed;
+    broadcast use {row_edges_membership};
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let ghost before = nodes@;
-    let ghost original_edges = traversed@;
+    let ghost original = *traversed;
+    let ghost initial_keys = traversed.deep_view();
+    let ghost eligible = traversed@.dom() + row_edges(rows@);
     let mut at: usize = 0;
+    proof {
+        let empty = rows@.take(0);
+        assert(row_edges(empty) =~= Set::<Edge>::empty());
+        assert(edge_keys(row_edges(empty)) =~= Set::<EdgeKey>::empty());
+        assert(initial_keys.dom() =~= initial_keys.dom() + Set::<EdgeKey>::empty());
+        assert forall|key: EdgeKey| edge_key_causes(initial_keys, key)
+            =~= edge_key_causes(initial_keys, key) + Set::<Seq<u8>>::empty() by {}
+    }
     while at < rows.len()
-        invariant at <= rows.len(),
-            traversed@.dom() == original_edges.dom() + row_edges(rows@.take(at as int)),
-            forall|edge: Edge| #[trigger] edge_causes(traversed@, edge)
-                == edge_causes(original_edges, edge) + if row_edges(rows@.take(at as int)).contains(edge) {
-                    Set::empty().insert(cause.spec_bytes())
-                } else { Set::empty() },
+        invariant at <= rows.len(), vstd::std_specs::btree::btree_map_inv(nodes), vstd::std_specs::btree::btree_map_inv(traversed),
+            traversed@.dom().subset_of(eligible), row_edges(rows@).subset_of(eligible),
+            accumulated_causes(initial_keys, traversed.deep_view(), edge_keys(row_edges(rows@.take(at as int))), cause.spec_bytes()),
             nodes@.dom() == before.dom() + row_indices(rows@.take(at as int)),
             forall|node: usize| #[trigger] node_causes(nodes@, node)
                 == node_causes(before, node) + if row_indices(rows@.take(at as int)).contains(node) {
@@ -4010,26 +4656,21 @@ pub fn merge_propagation(
         assert(causes.keys().to_set() == node_causes(previous, row.index));
         causes.insert(cause);
         nodes.insert(row.index, causes);
-        let ghost previous_edges = traversed@;
+        let ghost previous_edges = traversed.deep_view();
         merge_traversed_causes(traversed, row.outgoing, cause);
         proof {
             let prefix = rows@.take(at as int);
             assert(rows@.take(at as int + 1) =~= prefix.push(*row));
             push_row_edges(prefix, *row);
-            assert forall|edge: Edge| #[trigger] edge_causes(traversed@, edge)
-                == edge_causes(original_edges, edge) + if row_edges(rows@.take(at as int + 1)).contains(edge) {
-                    Set::empty().insert(cause.spec_bytes())
-                } else { Set::empty() } by {
-                assert(edge_causes(previous_edges, edge) == edge_causes(original_edges, edge)
-                    + if row_edges(prefix).contains(edge) { Set::empty().insert(cause.spec_bytes()) }
-                      else { Set::empty() });
-                assert(edge_causes(traversed@, edge) == edge_causes(previous_edges, edge)
-                    + if outgoing_members(row.outgoing@).contains(edge) { Set::empty().insert(cause.spec_bytes()) }
-                      else { Set::empty() });
-                if outgoing_members(row.outgoing@).contains(edge) {
-                    assert(edge_causes(traversed@, edge) =~= edge_causes(original_edges, edge).insert(cause.spec_bytes()));
-                }
+            let added = outgoing_members(row.outgoing@);
+            assert forall|e: Edge| added.contains(e) implies row_edges(rows@).contains(e) by {
+                row_edges_membership(rows@, e);
+                assert(outgoing_members(rows@[at as int].outgoing@).contains(e));
             }
+            outgoing_projection(row.outgoing@);
+            row_edges(prefix).lemma_map_union_commute(added, |e: Edge| e.key());
+            compose_causes(initial_keys, previous_edges, traversed.deep_view(),
+                edge_keys(row_edges(prefix)), edge_keys(added), cause.spec_bytes());
             let indices = prefix.map_values(|r: ReachedRow| r.index);
             assert(prefix.push(*row).map_values(|r: ReachedRow| r.index) =~= indices.push(row.index));
             indices.lemma_push_to_set_commute(row.index);
@@ -4054,6 +4695,9 @@ pub fn merge_propagation(
         at += 1;
     }
     assert(rows@.take(at as int) =~= rows@);
+    proof { if canonical_edges(eligible) {
+        lift_canonical_merge(&original, traversed, row_edges(rows@), cause);
+    } }
 }
 
 pub struct Propagation<'t, 'a> {
@@ -4075,8 +4719,28 @@ pub open spec fn propagation_rows(
 }
 
 pub open spec fn propagation_names(rows: Seq<ReachedRow>) -> Set<Seq<u8>> {
-    Set::new(|name: Seq<u8>| exists|at: int| 0 <= at < rows.len()
-        && (#[trigger] rows[at]).node.spec_bytes() == name)
+    indexed_keys(rows.len() as int, |_i: int| true, |i: int| rows[i].node.spec_bytes())
+}
+
+pub broadcast proof fn propagation_names_membership(rows: Seq<ReachedRow>, name: Seq<u8>)
+    ensures (#[trigger] propagation_names(rows).contains(name)) <==>
+        exists|at: int| 0 <= at < rows.len()
+        && (#[trigger] rows[at]).node.spec_bytes() == name,
+{
+    let selected = |_i: int| true;
+    let project = |i: int| rows[i].node.spec_bytes();
+    indexed_key_matches(rows.len() as int, selected, project, name);
+    assert(propagation_names(rows) == indexed_keys(rows.len() as int, selected, project));
+    if indexed_keys(rows.len() as int, selected, project).contains(name) {
+        let at = choose|at: int| 0 <= at < rows.len() as int && selected(at) && (#[trigger] project(at)) == name;
+        assert(0 <= at < rows.len()
+        && (rows[at]).node.spec_bytes() == name);
+    } else if exists|at: int| 0 <= at < rows.len()
+        && (#[trigger] rows[at]).node.spec_bytes() == name {
+        let at = choose|at: int| 0 <= at < rows.len()
+        && (#[trigger] rows[at]).node.spec_bytes() == name;
+        assert(0 <= at < rows.len() as int && selected(at) && (project(at)) == name);
+    }
 }
 
 pub open spec fn reachable_name(
@@ -4090,10 +4754,38 @@ pub open spec fn fifo_predecessors(
     names: Seq<&str>, edge_rows: Seq<Vec<&Edge>>, graph: Seq<Vec<usize>>, root: usize,
 ) -> Set<PredecessorKey> {
     let state = fifo(graph, root);
-    Set::new(|entry: PredecessorKey| exists|v: int| 0 <= v < names.len()
+    indexed_keys(names.len() as int, |v: int| state.0[v] < names.len(),
+        |v: int| (names[v].spec_bytes(), slot_key(edge_rows, state.1[v])))
+}
+
+pub broadcast proof fn fifo_predecessors_membership(names: Seq<&str>, edge_rows: Seq<Vec<&Edge>>, graph: Seq<Vec<usize>>, root: usize, entry: PredecessorKey)
+    ensures (#[trigger] fifo_predecessors(names, edge_rows, graph, root).contains(entry)) <==>
+        { let state = fifo(graph, root); exists|v: int| 0 <= v < names.len()
         && state.0[v] < names.len() && entry == (
             (#[trigger] names[v]).spec_bytes(), slot_key(edge_rows, state.1[v]),
-        ))
+        ) },
+{
+    let state = fifo(graph, root);
+    let selected = |v: int| state.0[v] < names.len();
+    let project = |v: int| (names[v].spec_bytes(), slot_key(edge_rows, state.1[v]));
+    indexed_key_matches(names.len() as int, selected, project, entry);
+    assert(fifo_predecessors(names, edge_rows, graph, root) == indexed_keys(names.len() as int, selected, project));
+    if indexed_keys(names.len() as int, selected, project).contains(entry) {
+        let v = choose|v: int| 0 <= v < names.len() as int && selected(v) && (#[trigger] project(v)) == entry;
+        assert(0 <= v < names.len()
+        && state.0[v] < names.len() && entry == (
+            (names[v]).spec_bytes(), slot_key(edge_rows, state.1[v]),
+        ));
+    } else if exists|v: int| 0 <= v < names.len()
+        && state.0[v] < names.len() && entry == (
+            (#[trigger] names[v]).spec_bytes(), slot_key(edge_rows, state.1[v]),
+        ) {
+        let v = choose|v: int| 0 <= v < names.len()
+        && state.0[v] < names.len() && entry == (
+            (#[trigger] names[v]).spec_bytes(), slot_key(edge_rows, state.1[v]),
+        );
+        assert(0 <= v < names.len() as int && selected(v) && (project(v)) == entry);
+    }
 }
 
 /// Compose the actual traversal, sparse typed predecessors and consumer rows.
@@ -4114,6 +4806,7 @@ pub fn propagate<'t, 'a>(topology: &'t Topology<'a>, root: usize) -> (out: Propa
             == fifo_predecessors(topology.names@, topology.edge_rows@, topology.indices.rows@, root),
         out.rows.len() <= topology.names.len(),
 {
+    broadcast use {searched_predecessors_membership, propagation_names_membership, fifo_predecessors_membership};
     let search = breadth_first(&topology.indices.rows, root).unwrap();
     proof {
         reveal(complete);
@@ -4186,7 +4879,7 @@ pub fn propagate<'t, 'a>(topology: &'t Topology<'a>, root: usize) -> (out: Propa
 }
 
 pub open spec fn seed_topology_matches(topology: &Topology, seeds: Seq<Seed>) -> bool {
-    ordered_names(topology.names@)
+    canonical_edges(topology_edges(topology.edge_rows@)) && ordered_names(topology.names@)
         && topology.names.len() == topology.edge_rows.len()
         && topology.names.len() == topology.indices.rows.len()
         && valid_graph(topology.indices.rows@)
@@ -4248,13 +4941,24 @@ impl<'t, 'a> SeedPropagations<'t, 'a> {
 
 }
 
+// Each item carries freshly computed propagation rows. The checked next contract
+// below describes their contents and seed position without predicting allocations.
+#[cfg(verus_keep_ghost)]
+impl<'t, 'a> vstd::std_specs::iter::IteratorSpecImpl for SeedPropagations<'t, 'a> {
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
+    closed spec fn remaining(&self) -> Seq<Self::Item> { Seq::empty() }
+    closed spec fn produces(&self) -> Seq<bool> { Seq::empty() }
+    open spec fn decrease(&self) -> Option<nat> { Some((self.seed_values().len() - self.cursor()) as nat) }
+    open spec fn peek(&self, _index: int) -> Option<Self::Item> { None }
+}
+
 impl<'t, 'a> Iterator for SeedPropagations<'t, 'a> {
     type Item = SeedPropagation<'t, 'a>;
 
     fn next(&mut self) -> (out: Option<Self::Item>)
-        ensures self.seed_values() == old(self).seed_values(), self.graph() == old(self).graph(),
+        ensures final(self).seed_values() == old(self).seed_values(), final(self).graph() == old(self).graph(),
             out.is_none() <==> old(self).cursor() == old(self).seed_values().len(),
-            self.cursor() == old(self).cursor() + if out.is_some() { 1int } else { 0int },
+            final(self).cursor() == old(self).cursor() + if out.is_some() { 1int } else { 0int },
             out matches Some(item) ==> seed_propagation_matches(
                 item, old(self).graph(), old(self).seed_values(), old(self).cursor() as int),
     {
@@ -4382,8 +5086,28 @@ pub open spec fn seed_order(t: &Topology, i: int) -> Seq<usize> {
 
 pub open spec fn seed_edges(t: &Topology, i: int) -> Set<Edge> {
     let order = seed_order(t, i);
-    Set::new(|edge: Edge| exists|k: int| 0 <= k < order.len()
-        && outgoing_members(t.edge_rows@[#[trigger] order[k] as int]@).contains(edge))
+    indexed_union(order.len() as int, |k: int| outgoing_members(t.edge_rows@[order[k] as int]@))
+}
+
+pub broadcast proof fn seed_edges_membership(t: &Topology, i: int, edge: Edge)
+    ensures (#[trigger] seed_edges(t, i).contains(edge)) <==>
+        { let order = seed_order(t, i); exists|k: int| 0 <= k < order.len()
+        && outgoing_members(t.edge_rows@[#[trigger] order[k] as int]@).contains(edge) },
+{
+    let order = seed_order(t, i);
+    let project = |k: int| outgoing_members(t.edge_rows@[order[k] as int]@);
+    indexed_union_matches(order.len() as int, project, edge);
+    assert(seed_edges(t, i) == indexed_union(order.len() as int, project));
+    if indexed_union(order.len() as int, project).contains(edge) {
+        let k = choose|k: int| 0 <= k < order.len() as int && (#[trigger] project(k)).contains(edge);
+        assert(0 <= k < order.len()
+        && outgoing_members(t.edge_rows@[order[k] as int]@).contains(edge));
+    } else if exists|k: int| 0 <= k < order.len()
+        && outgoing_members(t.edge_rows@[#[trigger] order[k] as int]@).contains(edge) {
+        let k = choose|k: int| 0 <= k < order.len()
+        && outgoing_members(t.edge_rows@[#[trigger] order[k] as int]@).contains(edge);
+        assert(0 <= k < order.len() as int && (project(k)).contains(edge));
+    }
 }
 
 proof fn propagation_members(item: &SeedPropagation, t: &Topology, seeds: Seq<Seed>, i: int)
@@ -4391,6 +5115,7 @@ proof fn propagation_members(item: &SeedPropagation, t: &Topology, seeds: Seq<Se
     ensures row_indices(item.propagation.rows@) == seed_order(t, i).to_set(),
         row_edges(item.propagation.rows@) == seed_edges(t, i),
 {
+    broadcast use {row_edges_membership, seed_edges_membership};
     let rows = item.propagation.rows@;
     let order = seed_order(t, i);
     assert(rows.map_values(|r: ReachedRow| r.index) =~= order);
@@ -4409,18 +5134,46 @@ proof fn propagation_members(item: &SeedPropagation, t: &Topology, seeds: Seq<Se
 }
 
 pub open spec fn all_causes<K>(seeds: Seq<Seed>, end: int, members: spec_fn(int) -> Set<K>, key: K) -> Set<Seq<u8>> {
-    Set::new(|id: Seq<u8>| exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(key)
-        && seeds[i].key().0 == id)
+    indexed_keys(end, |i: int| members(i).contains(key), |i: int| seeds[i].key().0)
+}
+
+pub broadcast proof fn all_causes_membership<K>(seeds: Seq<Seed>, end: int, members: spec_fn(int) -> Set<K>, key: K, id: Seq<u8>)
+    ensures (#[trigger] all_causes(seeds, end, members, key).contains(id)) <==>
+        exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(key)
+        && seeds[i].key().0 == id,
+{
+    let selected = |i: int| members(i).contains(key);
+    let project = |i: int| seeds[i].key().0;
+    indexed_key_matches(end, selected, project, id);
+    assert(all_causes(seeds, end, members, key) == indexed_keys(end, selected, project));
+    if indexed_keys(end, selected, project).contains(id) {
+        let i = choose|i: int| 0 <= i < end && selected(i) && (#[trigger] project(i)) == id;
+        assert(0 <= i < end && (members(i)).contains(key)
+        && seeds[i].key().0 == id);
+    } else if exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(key)
+        && seeds[i].key().0 == id {
+        let i = choose|i: int| 0 <= i < end && (#[trigger] members(i)).contains(key)
+        && seeds[i].key().0 == id;
+        assert(0 <= i < end && selected(i) && (project(i)) == id);
+    }
 }
 
 pub open spec fn all_members<K>(end: int, members: spec_fn(int) -> Set<K>) -> Set<K> {
-    Set::new(|key: K| exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(key))
+    indexed_union(end, members)
+}
+
+pub broadcast proof fn all_members_membership<K>(end: int, members: spec_fn(int) -> Set<K>, key: K)
+    ensures (#[trigger] all_members(end, members).contains(key)) <==>
+        exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(key),
+{
+    indexed_union_matches(end, members, key);
 }
 
 proof fn next_members<K>(end: int, members: spec_fn(int) -> Set<K>)
     requires 0 <= end,
     ensures all_members(end + 1, members) == all_members(end, members) + members(end),
 {
+    broadcast use {all_members_membership};
     assert forall|key: K| all_members(end + 1, members).contains(key)
         == (all_members(end, members).contains(key) || members(end).contains(key)) by {
         if all_members(end + 1, members).contains(key) {
@@ -4439,6 +5192,7 @@ proof fn next_causes<K>(seeds: Seq<Seed>, end: int, members: spec_fn(int) -> Set
     ensures all_causes(seeds, end + 1, members, key) == all_causes(seeds, end, members, key)
         + if members(end).contains(key) { set![seeds[end].key().0] } else { Set::empty() },
 {
+    broadcast use {all_causes_membership};
     let added = if members(end).contains(key) { set![seeds[end].key().0] } else { Set::empty() };
     assert forall|id: Seq<u8>| all_causes(seeds, end + 1, members, key).contains(id)
         == (all_causes(seeds, end, members, key).contains(id) || added.contains(id)) by {
@@ -4457,21 +5211,43 @@ proof fn next_causes<K>(seeds: Seq<Seed>, end: int, members: spec_fn(int) -> Set
 
 pub open spec fn predecessor_id(seed: Seed) -> PredecessorId { PredecessorId(seed.id) }
 
+pub open spec fn witness_key(seeds: Seq<Seed>, i: int) -> PredecessorId {
+    let ids = seeds.map_values(|seed: Seed| seed.key().0);
+    let first = ids.index_of_first(seeds[i].key().0).unwrap();
+    predecessor_id(seeds[first])
+}
+
+proof fn witness_key_first(seeds: Seq<Seed>, i: int) -> (first: int)
+    requires 0 <= i < seeds.len(),
+    ensures 0 <= first <= i, witness_key(seeds, i) == predecessor_id(seeds[first]),
+        witness_key(seeds, i).key() == seeds[i].key().0,
+        forall|j: int| 0 <= j < first ==> (#[trigger] seeds[j]).key().0 != seeds[i].key().0,
+{
+    let ids = seeds.map_values(|seed: Seed| seed.key().0);
+    let id = seeds[i].key().0;
+    assert(ids[i] == id);
+    ids.index_of_first_ensures(id);
+    let first = ids.index_of_first(id).unwrap();
+    assert(first <= i);
+    assert forall|j: int| 0 <= j < first implies (#[trigger] seeds[j]).key().0 != id by { assert(ids[j] != id); }
+    first
+}
+
 pub open spec fn seed_predecessor_rows(t: &Topology, i: int) -> Set<PredecessorKey> {
     fifo_predecessors(t.names@, t.edge_rows@, t.indices.rows@, t.indices.roots@[i])
 }
 
 pub open spec fn owns_witness(seeds: Seq<Seed>, end: int, i: int) -> bool {
     0 <= i < end && forall|later: int| i < later < end
-        && predecessor_id(#[trigger] seeds[later]) == predecessor_id(seeds[i])
+        && (#[trigger] seeds[later]).key().0 == seeds[i].key().0
         ==> seeds[later].key().1 == seeds[i].key().1
 }
 
 pub open spec fn witness_table(table: Map<PredecessorId, PredecessorTree>, t: &Topology, seeds: Seq<Seed>, end: int) -> bool {
     (forall|key: PredecessorId| table.dom().contains(key) <==>
-        exists|i: int| 0 <= i < end && predecessor_id(#[trigger] seeds[i]) == key)
+        exists|i: int| 0 <= i < end && (#[trigger] witness_key(seeds, i)) == key)
     && forall|i: int| owns_witness(seeds, end, i) ==> {
-        let key = predecessor_id(#[trigger] seeds[i]);
+        let key = (#[trigger] witness_key(seeds, i));
         table.dom().contains(key) && predecessor_keys(table[key].view()).to_set() == seed_predecessor_rows(t, i)
     }
 }
@@ -4487,40 +5263,94 @@ proof fn same_root_rows(t: &Topology, seeds: Seq<Seed>, i: int, j: int)
     if a != b { byte_lt_strict(t.names@[a as int].spec_bytes(), t.names@[b as int].spec_bytes()); }
 }
 
+fn store_witness(table: &mut BTreeMap<PredecessorId, PredecessorTree>, id: PredecessorId, tree: PredecessorTree,
+    Ghost(seeds): Ghost<Seq<Seed>>, Ghost(at): Ghost<int>, Ghost(t): Ghost<&Topology>)
+    requires vstd::std_specs::btree::btree_map_inv(old(table)), 0 <= at < seeds.len(),
+        id == predecessor_id(seeds[at]), witness_table(old(table)@, t, seeds, at),
+    ensures vstd::std_specs::btree::btree_map_inv(final(table)),
+        final(table)@ == old(table)@.insert(witness_key(seeds, at), tree),
+{
+    proof { id_obeys_cmp(); }
+    let ghost before = table@;
+    let ghost wanted = witness_key(seeds, at);
+    let ghost first = witness_key_first(seeds, at);
+    let replaced = table.insert(id, tree);
+    proof {
+        use vstd::std_specs::cmp::OrdSpec;
+        if replaced is Some {
+            let stored = choose|k: PredecessorId| before.contains_key(k) && id.cmp_spec(&k) is Equal
+                && before[k] == replaced.unwrap() && table@ == before.insert(k, tree);
+            let j = choose|j: int| 0 <= j < at && (#[trigger] witness_key(seeds, j)) == stored;
+            witness_key_first(seeds, j);
+            assert(seeds[j].key().0 == seeds[at].key().0);
+            assert(stored == wanted);
+        } else if first < at {
+            assert(witness_key(seeds, first) == wanted);
+            assert(before.contains_key(wanted));
+            assert(id.cmp_spec(&wanted) is Equal);
+        } else { assert(id == wanted); }
+    }
+}
+
 proof fn publish_witness(table: Map<PredecessorId, PredecessorTree>, t: &Topology, seeds: Seq<Seed>, at: int, tree: PredecessorTree)
     requires seed_topology_matches(t,seeds), 0 <= at < seeds.len(),
         witness_table(table,t,seeds,at), predecessor_keys(tree.view()).to_set() == seed_predecessor_rows(t,at),
-    ensures witness_table(table.insert(predecessor_id(seeds[at]),tree),t,seeds,at+1),
+    ensures witness_table(table.insert(witness_key(seeds,at),tree),t,seeds,at+1),
 {
-    let key = predecessor_id(seeds[at]);
+    let key = witness_key(seeds,at);
     let next = table.insert(key,tree);
     assert forall|k: PredecessorId| #[trigger] next.dom().contains(k) <==>
-        exists|i: int| 0 <= i < at+1 && predecessor_id(#[trigger] seeds[i]) == k by {
-        if k == key { assert(predecessor_id(seeds[at]) == k); }
+        exists|i: int| 0 <= i < at+1 && (#[trigger] witness_key(seeds,i)) == k by {
+        if k == key { assert(witness_key(seeds,at) == k); }
         if next.dom().contains(k) && k != key {
-            let i = choose|i:int| 0 <= i < at && predecessor_id(seeds[i]) == k;
-            assert(predecessor_id(seeds[i]) == k);
+            let i = choose|i:int| 0 <= i < at && witness_key(seeds,i) == k;
+            assert(witness_key(seeds,i) == k);
         }
-        if exists|i: int| 0 <= i < at+1 && predecessor_id(seeds[i]) == k {
-            let i = choose|i:int| 0 <= i < at+1 && predecessor_id(seeds[i]) == k;
+        if exists|i: int| 0 <= i < at+1 && witness_key(seeds,i) == k {
+            let i = choose|i:int| 0 <= i < at+1 && witness_key(seeds,i) == k;
             if i < at { assert(table.dom().contains(k)); }
         }
     }
     assert forall|i: int| owns_witness(seeds,at+1,i) implies {
-        let k = predecessor_id(#[trigger] seeds[i]);
+        let k = (#[trigger] witness_key(seeds,i));
         next.dom().contains(k) && predecessor_keys(next[k].view()).to_set() == seed_predecessor_rows(t,i)
     } by {
         if i < at {
+            witness_key_first(seeds,i);
+            witness_key_first(seeds,at);
             assert(owns_witness(seeds,at,i));
-            if predecessor_id(seeds[i]) == key { same_root_rows(t,seeds,i,at); }
+            if witness_key(seeds,i) == key { same_root_rows(t,seeds,i,at); }
         }
     }
 }
 
 /// Fold the actual indexed FIFO results of all supplied seeds, preserving sparse maps and streaming trees.
+proof fn canonical_subset(all: Set<Edge>, selected: Set<Edge>)
+    requires canonical_edges(all), selected.subset_of(all),
+    ensures canonical_edges(selected),
+{
+    assert forall|e: Edge, f: Edge| selected.contains(e) && selected.contains(f)
+        && (#[trigger] e.key()) == (#[trigger] f.key()) implies e == f by {
+        assert(all.contains(e) && all.contains(f));
+    }
+}
+
+proof fn visited_rows_within(rows: Seq<ReachedRow>, names: Seq<&str>, edge_rows: Seq<Vec<&Edge>>, order: Seq<usize>)
+    requires propagation_rows(rows, names, edge_rows, order),
+    ensures row_edges(rows).subset_of(topology_edges(edge_rows)),
+{
+    assert forall|edge: Edge| row_edges(rows).contains(edge) implies topology_edges(edge_rows).contains(edge) by {
+        row_edges_membership(rows, edge);
+        let r = choose|r: int| 0 <= r < rows.len() && outgoing_members((#[trigger] rows[r]).outgoing@).contains(edge);
+        let index = order[r];
+        assert(rows[r].outgoing@ == edge_rows[index as int]@);
+        row_in_topology(edge_rows, index as int);
+    }
+}
+
 pub fn collect_causes(t: &Topology, seeds: &[Seed]) -> (out: GraphCauses)
     requires seed_topology_matches(t, seeds@),
-    ensures
+    ensures vstd::std_specs::btree::btree_map_inv(&out.nodes), vstd::std_specs::btree::btree_map_inv(&out.edges),
         witness_table(out.predecessors@,t,seeds@,seeds.len() as int),
         forall|node: usize| out.nodes@.contains_key(node) ==> node < t.names.len(),
         out.nodes@.dom() == all_members(seeds.len() as int, |i: int| seed_order(t, i).to_set()),
@@ -4530,6 +5360,7 @@ pub fn collect_causes(t: &Topology, seeds: &[Seed]) -> (out: GraphCauses)
         forall|edge: Edge| #[trigger] edge_causes(out.edges@, edge) == all_causes(seeds@,
             seeds.len() as int, |i: int| seed_edges(t, i), edge),
 {
+    broadcast use {row_edges_membership, seed_edges_membership, all_causes_membership, all_members_membership};
     proof { id_obeys_cmp(); }
     let mut predecessors = BTreeMap::new();
     let mut nodes = BTreeMap::new();
@@ -4538,7 +5369,9 @@ pub fn collect_causes(t: &Topology, seeds: &[Seed]) -> (out: GraphCauses)
     let ghost visits = |i: int| seed_order(t, i).to_set();
     let ghost outgoing = |i: int| seed_edges(t, i);
     loop
-        invariant seed_topology_matches(t,seeds@), vstd::laws_cmp::obeys_cmp::<PredecessorId>(),
+        invariant vstd::std_specs::btree::btree_map_inv(&nodes), vstd::std_specs::btree::btree_map_inv(&edges),
+            vstd::std_specs::btree::btree_map_inv(&predecessors), edges@.dom().subset_of(topology_edges(t.edge_rows@)),
+            seed_topology_matches(t,seeds@), vstd::laws_cmp::obeys_cmp::<PredecessorId>(),
             witness_table(predecessors@,t,seeds@,propagations.cursor() as int),
             visits == (|i: int| seed_order(t, i).to_set()), outgoing == (|i: int| seed_edges(t, i)),
             propagations.graph() == t, propagations.seed_values() == seeds@,
@@ -4564,6 +5397,11 @@ pub fn collect_causes(t: &Topology, seeds: &[Seed]) -> (out: GraphCauses)
         assert(cause.spec_bytes() == seeds@[at].key().0);
         let ghost old_nodes = nodes@;
         let ghost old_edges = edges@;
+        proof {
+            visited_rows_within(item.propagation.rows@, t.names@, t.edge_rows@, seed_order(t,at));
+            assert((edges@.dom() + row_edges(item.propagation.rows@)).subset_of(topology_edges(t.edge_rows@)));
+            canonical_subset(topology_edges(t.edge_rows@), edges@.dom() + row_edges(item.propagation.rows@));
+        }
         merge_propagation(&mut nodes, &mut edges, &item.propagation.rows, cause);
         proof {
             next_members(at, visits);
@@ -4591,7 +5429,7 @@ pub fn collect_causes(t: &Topology, seeds: &[Seed]) -> (out: GraphCauses)
         proof { publish_witness(predecessors@, t, seeds@, at, item.propagation.predecessors); }
         let id = PredecessorId(item.seed.id.clone());
         assert(id == predecessor_id(seeds@[at]));
-        predecessors.insert(id, item.propagation.predecessors);
+        store_witness(&mut predecessors, id, item.propagation.predecessors, Ghost(seeds@), Ghost(at), Ghost(t));
     }
 }
 
@@ -4618,19 +5456,25 @@ pub open spec fn public_pairs(rows: Seq<TraversedEdge>) -> Seq<(Edge, Seq<Seq<u8
 }
 
 pub fn traversed_rows(edges: &BTreeMap<Edge, CauseSet>) -> (out: Vec<TraversedEdge>)
+    requires vstd::std_specs::btree::btree_map_wf(edges),
     ensures
         public_pairs(out@).to_set() == edges@.kv_pairs().map(
             |pair: (Edge, CauseSet)| (pair.0, pair.1.keys())),
         vstd::std_specs::btree::increasing_seq(out@.map(|_i: int, row: TraversedEdge| row.edge)),
 {
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     proof { edge_obeys_cmp(); }
     let it = edges.iter();
-    let ghost entries = it@.1;
+    let ghost entries = vstd::std_specs::iter::IteratorSpec::remaining(&it).unref();
+    proof {
+        let items = vstd::std_specs::iter::IteratorSpec::remaining(&it);
+        assert(entries.map(|_i:int,p:(Edge,CauseSet)| p.0) =~= items.map_values(|p:(&Edge,&CauseSet)| *p.0));
+    }
     let mut rows: Vec<TraversedEdge> = Vec::with_capacity(edges.len());
     for pair in cursor: it
         invariant
-            cursor.kv_pairs == entries,
-            rows.len() == cursor.pos,
+            cursor.seq().unref() == entries,
+            rows.len() == cursor.index(),
             forall|i: int| 0 <= i < rows.len() ==>
                 (#[trigger] rows@[i]).edge == entries[i].0 && rows@[i].seeds.keys() == entries[i].1.keys(),
     {
@@ -4692,11 +5536,12 @@ pub fn publish_closure(t: &Topology, seeds: &[Seed]) -> (out: Closure)
                 |i: int| seed_edges(t,i), row.edge)
         },
         compatible_seed_ids(seeds@) ==> forall|i:int| 0 <= i < seeds.len() ==> {
-            let key = predecessor_id(#[trigger] seeds@[i as int]);
+            let key = (#[trigger] witness_key(seeds@,i as int));
             out.predecessors@.dom().contains(key)
                 && predecessor_keys(out.predecessors@[key].view()).to_set() == seed_predecessor_rows(t,i)
         },
 {
+    broadcast use {seed_edges_membership, all_causes_membership, all_members_membership};
     let causes = collect_causes(t,seeds);
     let reached = named_nodes(&t.names, &causes.nodes);
     proof {
@@ -4757,7 +5602,7 @@ pub fn publish_closure(t: &Topology, seeds: &[Seed]) -> (out: Closure)
         }
         if compatible_seed_ids(seeds@) {
             assert forall|i:int| 0 <= i < seeds.len() implies {
-                let key = predecessor_id(#[trigger] seeds@[i]);
+                let key = (#[trigger] witness_key(seeds@,i));
                 out.predecessors@.dom().contains(key)
                     && predecessor_keys(out.predecessors@[key].view()).to_set() == seed_predecessor_rows(t,i)
             } by { public_seed_witness(&out,t,seeds@,i); }
@@ -4776,8 +5621,8 @@ pub open spec fn compatible_seed_ids(seeds: Seq<Seed>) -> bool {
 pub proof fn public_seed_witness(out: &Closure, t: &Topology, seeds: Seq<Seed>, i: int)
     requires 0 <= i < seeds.len(), compatible_seed_ids(seeds),
         witness_table(out.predecessors@,t,seeds,seeds.len() as int),
-    ensures out.predecessors@.dom().contains(predecessor_id(seeds[i])),
-        predecessor_keys(out.predecessors@[predecessor_id(seeds[i])].view()).to_set() == seed_predecessor_rows(t,i),
+    ensures out.predecessors@.dom().contains(witness_key(seeds,i)),
+        predecessor_keys(out.predecessors@[witness_key(seeds,i)].view()).to_set() == seed_predecessor_rows(t,i),
 {
     assert(owns_witness(seeds,seeds.len() as int,i));
 }
@@ -4791,6 +5636,7 @@ pub fn conflicting_seed_roots(seeds: &[Seed]) -> (out: Option<(usize, usize)>)
         None => compatible_seed_ids(seeds@),
     },
 {
+    broadcast use {name_members_membership};
     let mut ids: Vec<&str> = Vec::with_capacity(seeds.len());
     let mut at: usize = 0;
     while at < seeds.len()
@@ -4818,6 +5664,8 @@ pub fn conflicting_seed_roots(seeds: &[Seed]) -> (out: Option<(usize, usize)>)
         decreases seeds.len() - at,
     {
         let id = ids[at];
+        proof { name_members_membership(ids@, id.spec_bytes()); }
+        assert(ids@[at as int].spec_bytes() == id.spec_bytes());
         assert(name_members(ids@).contains(id.spec_bytes()));
         let slot = name_index(&names, id).unwrap();
         proof {
