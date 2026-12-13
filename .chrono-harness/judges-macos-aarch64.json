@@ -16,7 +16,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.46"
+      "version": "0.1.49"
     },
     {
       "id": "filemap",
@@ -33,7 +33,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.20"
+      "version": "0.1.21"
     },
     {
       "id": "projects",
@@ -52,7 +52,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.26"
+      "version": "0.1.28"
     },
     {
       "id": "routes",
@@ -70,7 +70,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.18"
+      "version": "0.1.20"
     },
     {
       "id": "cost",
