@@ -4350,8 +4350,8 @@ fn registration_view_is_forwarded_only_when_a_successor_needs_this_copy() {
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn equal_edge_keys_merge_independent_allocations_and_keep_other_keys() {
-    use std::collections::BTreeMap;
     use policy::{CauseSet, Edge, EdgeKind};
+    use std::collections::BTreeMap;
 
     let mut reserved_source = String::with_capacity(256);
     reserved_source.push_str("project:source");
@@ -4403,7 +4403,10 @@ fn predecessor_table_keeps_the_first_equal_id_and_the_latest_tree() {
     assert_eq!(stored.0.as_ptr(), first_allocation);
     assert_eq!(*value, 2);
 
-    let seeds = [seed("同\0id", "first", "a", "cause"), seed("同\0id", "last", "b", "cause")];
+    let seeds = [
+        seed("同\0id", "first", "a", "cause"),
+        seed("同\0id", "last", "b", "cause"),
+    ];
     assert_ne!(seeds[0].id.as_ptr(), seeds[1].id.as_ptr());
     let topology = seed_topology(&[], &seeds);
     let causes = collect_causes(&topology, &seeds);

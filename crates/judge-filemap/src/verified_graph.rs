@@ -139,59 +139,59 @@ pub mod indexed_sets {
 
     verus! {
 
-/// Finite image of the selected indices. The membership lemma exposes the
-/// witness used by the graph and source-order proofs below.
-pub open spec fn indexed_keys<K>(end: int, selected: spec_fn(int) -> bool,
-    key: spec_fn(int) -> K) -> Set<K>
-{
-    Set::range(0, end).filter(selected).map(key)
-}
-
-pub broadcast proof fn indexed_key_matches<K>(end: int, selected: spec_fn(int) -> bool,
-    key: spec_fn(int) -> K, value: K)
-    ensures #[trigger] indexed_keys(end, selected, key).contains(value) <==>
-        exists|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value,
-{
-    let accepted = Set::range(0, end).filter(selected);
-    accepted.lemma_map_contains(key, value);
-    vstd::set_lib::range_set_properties(0int, end);
-    if indexed_keys(end, selected, key).contains(value) {
-        let i = choose|i: int| accepted.contains(i) && value == key(i);
-        assert(0 <= i < end && selected(i) && key(i) == value);
-    } else if exists|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value {
-        let i = choose|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value;
-        assert(accepted.contains(i) && value == key(i));
+    /// Finite image of the selected indices. The membership lemma exposes the
+    /// witness used by the graph and source-order proofs below.
+    pub open spec fn indexed_keys<K>(end: int, selected: spec_fn(int) -> bool,
+        key: spec_fn(int) -> K) -> Set<K>
+    {
+        Set::range(0, end).filter(selected).map(key)
     }
-}
 
-pub open spec fn indexed_union<K>(end: int, members: spec_fn(int) -> Set<K>) -> Set<K>
-{
-    indexed_keys(end, |_i: int| true, members).flatten()
-}
-
-pub broadcast proof fn indexed_union_matches<K>(end: int, members: spec_fn(int) -> Set<K>, value: K)
-    ensures #[trigger] indexed_union(end, members).contains(value) <==>
-        exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value),
-{
-    let sets = indexed_keys(end, |_i: int| true, members);
-    sets.lemma_flatten_contains(value);
-    if indexed_union(end, members).contains(value) {
-        let part = choose|part: Set<K>| sets.contains(part) && part.contains(value);
-        indexed_key_matches(end, |_i: int| true, members, part);
-        let i = choose|i: int| 0 <= i < end && (#[trigger] members(i)) == part;
-        assert(members(i).contains(value));
-    } else if exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value) {
-        let i = choose|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value);
-        indexed_key_matches(end, |_i: int| true, members, members(i));
-        assert(sets.contains(members(i)));
+    pub broadcast proof fn indexed_key_matches<K>(end: int, selected: spec_fn(int) -> bool,
+        key: spec_fn(int) -> K, value: K)
+        ensures #[trigger] indexed_keys(end, selected, key).contains(value) <==>
+            exists|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value,
+    {
+        let accepted = Set::range(0, end).filter(selected);
+        accepted.lemma_map_contains(key, value);
+        vstd::set_lib::range_set_properties(0int, end);
+        if indexed_keys(end, selected, key).contains(value) {
+            let i = choose|i: int| accepted.contains(i) && value == key(i);
+            assert(0 <= i < end && selected(i) && key(i) == value);
+        } else if exists|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value {
+            let i = choose|i: int| 0 <= i < end && selected(i) && (#[trigger] key(i)) == value;
+            assert(accepted.contains(i) && value == key(i));
+        }
     }
-}
 
+    pub open spec fn indexed_union<K>(end: int, members: spec_fn(int) -> Set<K>) -> Set<K>
+    {
+        indexed_keys(end, |_i: int| true, members).flatten()
     }
+
+    pub broadcast proof fn indexed_union_matches<K>(end: int, members: spec_fn(int) -> Set<K>, value: K)
+        ensures #[trigger] indexed_union(end, members).contains(value) <==>
+            exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value),
+    {
+        let sets = indexed_keys(end, |_i: int| true, members);
+        sets.lemma_flatten_contains(value);
+        if indexed_union(end, members).contains(value) {
+            let part = choose|part: Set<K>| sets.contains(part) && part.contains(value);
+            indexed_key_matches(end, |_i: int| true, members, part);
+            let i = choose|i: int| 0 <= i < end && (#[trigger] members(i)) == part;
+            assert(members(i).contains(value));
+        } else if exists|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value) {
+            let i = choose|i: int| 0 <= i < end && (#[trigger] members(i)).contains(value);
+            indexed_key_matches(end, |_i: int| true, members, members(i));
+            assert(sets.contains(members(i)));
+        }
+    }
+
+        }
 }
 
 #[cfg(verus_keep_ghost)]
-use self::indexed_sets::{indexed_keys, indexed_key_matches, indexed_union, indexed_union_matches};
+use self::indexed_sets::{indexed_key_matches, indexed_keys, indexed_union, indexed_union_matches};
 
 verus! {
 
