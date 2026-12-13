@@ -3,10 +3,10 @@
 pub use crate::registration::NodeKind;
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(not(verus_keep_ghost))]
-use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(not(verus_keep_ghost))]
+use vstd::prelude::{Ghost, Seq, int, verus};
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
