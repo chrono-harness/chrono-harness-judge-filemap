@@ -1487,9 +1487,7 @@ pub fn source_rows<'a>(names: &[&str], edges: &'a [UnionEdge]) -> (out: Option<V
         broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
         assert(vstd::laws_cmp::obeys_cmp::<&Edge>());
     }
-    broadcast use vstd::std_specs::btree::axiom_maps_deref_key_to_value;
-    broadcast use vstd::std_specs::btree::axiom_contains_deref_key;
-    broadcast use vstd::std_specs::btree::axiom_deref_key_removed;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut buckets: BTreeMap<usize, BTreeSet<&Edge>> = BTreeMap::new();
     let mut end: usize = 0;
     while end < edges.len()
@@ -3696,9 +3694,7 @@ pub fn merge_traversed_causes(
             ==> rows@[edge].view() == old(rows)@[edge].view(),
 {
     proof { edge_obeys_cmp(); }
-    broadcast use vstd::std_specs::btree::axiom_maps_deref_key_to_value;
-    broadcast use vstd::std_specs::btree::axiom_contains_deref_key;
-    broadcast use vstd::std_specs::btree::axiom_deref_key_removed;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let ghost before = rows@;
     let mut at: usize = 0;
     while at < outgoing.len()
@@ -3981,9 +3977,7 @@ pub fn merge_propagation(
                 Set::empty().insert(cause.spec_bytes())
             } else { Set::empty() },
 {
-    broadcast use vstd::std_specs::btree::axiom_maps_deref_key_to_value;
-    broadcast use vstd::std_specs::btree::axiom_contains_deref_key;
-    broadcast use vstd::std_specs::btree::axiom_deref_key_removed;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let ghost before = nodes@;
     let ghost original_edges = traversed@;
     let mut at: usize = 0;

@@ -11,7 +11,7 @@ pub fn admit_rules<K: Ord>(delta: &BTreeSet<K>, rules: &[K]) -> (ok: bool)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
     ensures ok == (forall|i: int| 0 <= i < rules.len() ==> delta@.contains(#[trigger] rules@[i])),
 {
-    broadcast use vstd::std_specs::btree::axiom_set_contains_deref_key;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut i = 0;
     while i < rules.len()
         invariant vstd::laws_cmp::obeys_cmp::<K>(), i <= rules.len(),
@@ -54,7 +54,7 @@ pub fn stability_paths<K: Ord + Copy>(
     ensures forall|k: K| #[trigger] paths@.contains(k) ==
         ((delta@.contains(k) && declared@.contains(k)) || (record_changed && k == registry)),
 {
-    broadcast use vstd::std_specs::btree::axiom_set_contains_deref_key;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut paths = BTreeSet::new();
     let mut i = 0;
     while i < declared.len()
