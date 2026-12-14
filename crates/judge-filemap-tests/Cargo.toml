@@ -16,7 +16,7 @@ toml = "1.2"
 verus_builtin_macros = "=0.0.0-2026-12-06-0432"
 sha2 = "0.11"
 serde_yaml = { package = "serde_yaml_ng", version = "=0.10.0" }
-json-patch = { version = "5", default-features = false }
+json-patch = { version = "6", default-features = false }
 tempfile = "3"
 
 [[test]]
