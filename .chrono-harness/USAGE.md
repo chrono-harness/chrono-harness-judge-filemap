@@ -16,6 +16,8 @@
 
 产品位于 [`crates/judge-filemap`](../crates/judge-filemap)。原生测试位于 [`crates/judge-filemap-tests`](../crates/judge-filemap-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 按 Git 变更选择本仓的图与键比较证明、独立边界预期和原生测试。GitHub 汇总读取固定候选的单元原件。
 
+无参数时，`./check.sh` 先安装登记的检查工具，再用调用者的 `PATH` 运行 `chrono-harness check`。有参数时，`./check.sh` 把参数交给登记的 Host Bootstrap 种子，按原生检查配置执行。
+
 要切换项目语言，在干净的工作区运行以下命令选择英文或简体中文。将生成文件和答案一起提交。
 
 ```sh
