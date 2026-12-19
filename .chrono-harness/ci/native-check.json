@@ -98,6 +98,7 @@
         "crates/judge-filemap-tests/tests/../../../.chrono-harness/ci/install.sh",
         "crates/judge-filemap-tests/tests/../../../.chrono-harness/ci/../install-tools.sh",
         "crates/judge-filemap-tests/tests/../../../.chrono-harness/ci/../installer/request.json",
+        "crates/judge-filemap-tests/tests/../../../.chrono-harness/ci/../setup-maintenance.sh",
         "crates/judge-filemap-tests/tests/../../../.chrono-harness/ci/../../.github/roadmap.cjs",
         "crates/judge-filemap-tests/tests/../../../.chrono-harness/ci/../../.github/workflows/issue-roadmap.yml",
         "crates/judge-filemap-tests/tests/../../../.chrono-harness/ci/../../.github/workflows/actions.lock"
