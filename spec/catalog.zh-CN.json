@@ -1,0 +1,200 @@
+{
+  "schema": 2,
+  "repository": "chrono-harness/chrono-harness-judge-filemap",
+  "requirements": [
+    {
+      "id": "judge-filemap/changed-edges",
+      "title": "将依赖边变化纳入影响范围",
+      "behavior": "测试依赖边发生新增、改向或删除时，以变化记录及相关端点启动两端闭包。",
+      "acceptance": [
+        "只删除一条测试边且不改源码，影响报告仍显示被删除的基线关系和候选剩余关系。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45609177548/artifacts/15019765842",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161817404"
+      ]
+    },
+    {
+      "id": "judge-filemap/delta-impact-closure",
+      "title": "计算两端登记的变更影响",
+      "behavior": "按路径字节序比较固定树的模式、对象类型及 blob 身份，生成 A、M、D。将文件、变更记录和边的两个端点作为起点，在两端显式边的并集上计算有限闭包。",
+      "acceptance": [
+        "二进制文件与只改模式的文件也进入 DELTA。相同内容改名产生旧路径 D 和新路径 A。",
+        "为每个到达节点保留触发种子、前驱、边类型与所属端点。仅实际 test-execution 目标形成测试义务。必需输入缺失或非局部影响未说明时报 E_EVIDENCE_UNRESOLVED。",
+        "执行单元新增、删除或移动一个计划成员时，以该成员在相应端点的计划生产者启动传播。变更单元报告位置时，单元两端的全部在册成员均进入影响范围。"
+      ],
+      "details": "采用 Git 无重命名检测的 NUL 分隔输出或等价的树接口。每个路径的两端 TreeEntry 比较 mode、OID 与对象类型，用稳定的路径字节顺序产生 DELTA。对全部登记与字段依赖用基线、候选图的并集传播，记录每个原因和端点来源。文件行、节点、成本模型和所有者登记变化也要纳入，不能只对已改变的源码路径遍历。已经移除的必需测试保留 retired_tests 和旧成本。有限图上的环可以遍历，测试执行计划的环由路由判官处理。",
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/129"
+      ]
+    },
+    {
+      "id": "judge-filemap/documentation-delta",
+      "title": "按文档的实际登记选测",
+      "behavior": "单独修改 README 时按该文档的已登记依赖计算影响。",
+      "acceptance": [
+        "README 没有测试执行边时，不启动全体项目测试，登记判官仍检查本次 DELTA。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45607290088/artifacts/15019265157",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161490655"
+      ]
+    },
+    {
+      "id": "judge-filemap/empty-delta",
+      "title": "处理空变更",
+      "behavior": "两端在本次登记范围内相同时返回空的变更集合，继续核验适用的分支条件和输入。",
+      "acceptance": [
+        "报告为 delta=[]，无变更导致的历史重判。分支超限或输入错误仍按其合同报告。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses",
+        "ci/github-job-acceptance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45609019691/artifacts/15019700790",
+        "https://github.com/chrono-harness/chrono-harness-ci/issues/11#issuecomment-7161741706"
+      ]
+    },
+    {
+      "id": "judge-filemap/impact-result-witnesses",
+      "title": "核对公开选测结果及见证",
+      "behavior": "独立预期应覆盖从 DELTA 种子到公共 reached、前驱和 test-execution 结果的实际投影。",
+      "acceptance": [
+        "endpoint-tests 请求 witnesses 时按固定提交返回本次判定的影响记录、种子与前驱。选测、退役义务和阻断诊断与普通查询一致。",
+        "按完整 ID 的 UTF-8 字节查找前驱树。重复 ID 保留首次插入的键，返回最后一次插入的树。覆盖不同根、Unicode 与内嵌 NUL。",
+        "分别改变文件、记录字段及边的端点，公共输出能区分各自原因。只在基线存在的测试可作为退役义务回读。",
+        "分片文件行报告原始文件路径和 JSON Pointer。跨文件迁移按两端关系选测，同一文件内部调整行序时选测结果不变。",
+        "跨平台汇总按 Registration 验证的单元平台视图和原生环境，在固定 Git 两端及完整 DELTA 上重算全部影响记录、闭包和测试。端点或原单元请求错配时返回错误。",
+        "执行单元和离线汇总的固定两端绑定完整记录、节点和边的摘要。原生结果提供到达的见证、所有变化的登记记录和历史诊断。判官通过已登记的直接依赖收到同一登记视图。"
+      ],
+      "requires": [
+        "judge-filemap/delta-impact-closure",
+        "judge-filemap/incremental-preservation"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/133"
+      ]
+    },
+    {
+      "id": "judge-filemap/incremental-preservation",
+      "title": "核对增量选测的适用条件",
+      "behavior": "变更之外的判定可沿用，前提是两端实际读取的输入已完整登记且谓词具有局部性。程序应在固定实例上把有限图的证明前提、输入映射和可观察输出对应起来。",
+      "acceptance": [
+        "新增、删除和改向登记边都将相关端点纳入种子，删除的测试归属和成本可从基线追溯。",
+        "只有配对或测试记录、没有 test-execution 边时不会选测。可达结果必须是包含种子并对后继闭合的最小集合。"
+      ],
+      "details": "适用前提是两端实际输入完整、依赖完整且每个谓词由其已登记输入决定。最小后继闭包可证明图上的覆盖关系，程序仍要从实际 DELTA 生成种子、保留最初入边以及变更和删除的影响。独立预期分别核新增或删除文件记录、边改向、测试配对变化和只在基线存在的测试边。应能把每项 selected 或 retired 回查到 test-execution 原边及具体起点。数学模型、编译接口、外部输入与实际运行分别列明证据。",
+      "requires": []
+    },
+    {
+      "id": "judge-filemap/preserve-deleted-consumers",
+      "title": "核对删除路径的旧消费者",
+      "behavior": "候选删除文件及其登记时，从固定基线保留旧影响边、测试义务和成本。",
+      "acceptance": [
+        "在候选中查不到该路径时，报告仍能从原文件追到旧消费者、测试和旧成本引用。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses",
+        "judge-cost/cost-record-provenance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-judge-cost/issues/12",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45609177548/artifacts/15019342521",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161817404"
+      ]
+    },
+    {
+      "id": "judge-filemap/rename-delta",
+      "title": "分别核对改名的旧路径和新路径",
+      "behavior": "将重命名解释成删除旧路径、增加新路径，使用两端各自的归属和依赖作判定。",
+      "acceptance": [
+        "原字节完全相同的改名也产生 D 与 A，旧测试义务和新登记均可追踪。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45609177548/artifacts/15019611617",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161817404"
+      ]
+    },
+    {
+      "id": "judge-filemap/select-dependent-tests",
+      "title": "按源码变化选择测试",
+      "behavior": "已登记源码发生修改时，沿显式边计算本次影响，只执行由闭包选中的项目或测试。",
+      "acceptance": [
+        "给一个已修改文件连接一条测试边，报告包含对应测试、文件变化及选中路径；与变化无关的测试不进入计划。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-example/actions/runs/45607290088/artifacts/15017593791",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7161490655"
+      ]
+    },
+    {
+      "id": "judge-filemap/traversal-provenance",
+      "title": "证明遍历结果的来源集合",
+      "behavior": "实际遍历向每条出边归并到达该边的种子 ID，并把同一身份的重复观察去重。",
+      "acceptance": [
+        "以起点、边类型和终点的完整值标识边。键集合恰为已有键与本次出边键的并集。独立分配的等值边归并各自的原因，重复原因只记录一次，未遍历的边保留原值。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "judge-filemap/typed-graph-traversal",
+      "title": "追溯环、菱形和共享依赖",
+      "behavior": "遍历有限影响图时保留每个可达节点的全部起点和原有类型边，按端点及前驱给出见证。执行计划交由 routes 独立检查无环性。",
+      "acceptance": [
+        "环会终止。菱形汇合处保留两个可达来源，非 test-execution 边不单独增加测试义务。",
+        "输入文件与读取它的文件均已登记时，runtime-input 关系保留读者路径，并继续选中读者下游的 test-execution 检查。项目分片同样参与传播。未登记读者和其他非法文件边在各受影响端点给出定位诊断。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/19#issuecomment-7162885317",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/125"
+      ]
+    }
+  ],
+  "deliveries": [
+    {
+      "requirement": "judge-filemap/typed-graph-traversal",
+      "tag": "v0.1.16",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/125",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/47116967682"
+      ]
+    },
+    {
+      "requirement": "judge-filemap/delta-impact-closure",
+      "tag": "v0.1.17",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/129"
+      ]
+    }
+  ]
+}
