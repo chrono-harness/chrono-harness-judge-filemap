@@ -4,10 +4,10 @@
   "requirements": [
     {
       "id": "judge-filemap/changed-edges",
-      "title": "将依赖边变化纳入影响范围",
-      "behavior": "测试依赖边发生新增、改向或删除时，以变化记录及相关端点启动两端闭包。",
+      "title": "Include changed dependency edges in impact",
+      "behavior": "When a test dependency is added, redirected or deleted, start closure at both revisions from the changed records and relevant endpoints.",
       "acceptance": [
-        "只删除一条测试边且不改源码，影响报告仍显示被删除的基线关系和候选剩余关系。"
+        "Deleting a single test edge without editing source still shows the removed base relation and remaining candidate relations in the impact report."
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses"
@@ -20,14 +20,14 @@
     },
     {
       "id": "judge-filemap/delta-impact-closure",
-      "title": "计算两端登记的变更影响",
-      "behavior": "按路径字节序比较固定树的模式、对象类型及 blob 身份，生成 A、M、D。将文件、变更记录和边的两个端点作为起点，在两端显式边的并集上计算有限闭包。",
+      "title": "Compute impact across both registrations",
+      "behavior": "Compare modes, object types and blob identities in path byte order on fixed trees to produce A, M and D. Seed files, changed records and both ends of edges. Compute finite closure over the union of explicit edges from both revisions.",
       "acceptance": [
-        "二进制文件与只改模式的文件也进入 DELTA。相同内容改名产生旧路径 D 和新路径 A。",
-        "为每个到达节点保留触发种子、前驱、边类型与所属端点。仅实际 test-execution 目标形成测试义务。必需输入缺失或非局部影响未说明时报 E_EVIDENCE_UNRESOLVED。",
-        "执行单元新增、删除或移动一个计划成员时，以该成员在相应端点的计划生产者启动传播。变更单元报告位置时，单元两端的全部在册成员均进入影响范围。"
+        "Include binary files and mode-only changes in DELTA. A rename with unchanged contents produces D at the old path and A at the new path.",
+        "Keep the triggering seed, predecessor, edge type and revision for every reached node. Only actual test-execution targets create test obligations. Report E_EVIDENCE_UNRESOLVED for missing required inputs or unexplained nonlocal effects.",
+        "For a plan member added to, removed from or moved between execution units, propagate from that member's plan producer at the corresponding endpoint. When a unit's report location changes, include all registered members of the unit at both revisions."
       ],
-      "details": "采用 Git 无重命名检测的 NUL 分隔输出或等价的树接口。每个路径的两端 TreeEntry 比较 mode、OID 与对象类型，用稳定的路径字节顺序产生 DELTA。对全部登记与字段依赖用基线、候选图的并集传播，记录每个原因和端点来源。文件行、节点、成本模型和所有者登记变化也要纳入，不能只对已改变的源码路径遍历。已经移除的必需测试保留 retired_tests 和旧成本。有限图上的环可以遍历，测试执行计划的环由路由判官处理。",
+      "details": "Use NUL-delimited Git output with rename detection off or an equivalent tree interface. Compare TreeEntry mode, OID and type per path at both revisions. Produce DELTA in stable path byte order. Propagate all registration and field dependencies over the union of base and candidate graphs, recording every cause and endpoint. Include changes to file rows, nodes, cost models and owners even without source edits. Keep removed required tests in retired_tests with their old costs. Finite graph traversal permits cycles. The routes judge handles execution plan cycles.",
       "requires": [],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/129"
@@ -35,10 +35,10 @@
     },
     {
       "id": "judge-filemap/documentation-delta",
-      "title": "按文档的实际登记选测",
-      "behavior": "单独修改 README 时按该文档的已登记依赖计算影响。",
+      "title": "Select documentation tests by registration",
+      "behavior": "For a README-only change, derive impact from the document's registered dependencies.",
       "acceptance": [
-        "README 没有测试执行边时，不启动全体项目测试，登记判官仍检查本次 DELTA。"
+        "Without a test execution edge from README, avoid running every project's tests. Registration still checks this DELTA."
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses"
@@ -51,10 +51,10 @@
     },
     {
       "id": "judge-filemap/empty-delta",
-      "title": "处理空变更",
-      "behavior": "两端在本次登记范围内相同时返回空的变更集合，继续核验适用的分支条件和输入。",
+      "title": "Handle an empty change set",
+      "behavior": "Return an empty change set for identical endpoints in the registered scope while continuing applicable branch and input checks.",
       "acceptance": [
-        "报告为 delta=[]，无变更导致的历史重判。分支超限或输入错误仍按其合同报告。"
+        "Report delta=[] without reassessing history because of changes. Report branch limits and invalid inputs according to their contracts."
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses",
@@ -69,15 +69,15 @@
     },
     {
       "id": "judge-filemap/impact-result-witnesses",
-      "title": "核对公开选测结果及见证",
-      "behavior": "独立预期应覆盖从 DELTA 种子到公共 reached、前驱和 test-execution 结果的实际投影。",
+      "title": "Verify public test selection and witnesses",
+      "behavior": "Independent expectations cover the actual projection from DELTA seeds to public reached nodes, predecessors and test-execution results.",
       "acceptance": [
-        "endpoint-tests 请求 witnesses 时按固定提交返回本次判定的影响记录、种子与前驱。选测、退役义务和阻断诊断与普通查询一致。",
-        "按完整 ID 的 UTF-8 字节查找前驱树。重复 ID 保留首次插入的键，返回最后一次插入的树。覆盖不同根、Unicode 与内嵌 NUL。",
-        "分别改变文件、记录字段及边的端点，公共输出能区分各自原因。只在基线存在的测试可作为退役义务回读。",
-        "分片文件行报告原始文件路径和 JSON Pointer。跨文件迁移按两端关系选测，同一文件内部调整行序时选测结果不变。",
-        "跨平台汇总按 Registration 验证的单元平台视图和原生环境，在固定 Git 两端及完整 DELTA 上重算全部影响记录、闭包和测试。端点或原单元请求错配时返回错误。",
-        "执行单元和离线汇总的固定两端绑定完整记录、节点和边的摘要。原生结果提供到达的见证、所有变化的登记记录和历史诊断。判官通过已登记的直接依赖收到同一登记视图。"
+        "When endpoint-tests requests witnesses, return impact records, seeds and predecessors for the fixed commits. Match ordinary queries for selected tests, retired obligations and blocking diagnostics.",
+        "Look up predecessor trees by the UTF-8 bytes of the full ID. For duplicates retain the first inserted key and return the last inserted tree. Cover different roots, Unicode and embedded NUL.",
+        "Vary files, record fields and edge endpoints separately. Distinguish the respective causes in public output. A base-only test remains readable as a retired obligation.",
+        "Report the original file path and JSON Pointer for sharded file rows. For moves between files select by both endpoints. Reordering rows within one file leaves test selection unchanged.",
+        "For cross-platform aggregation, recompute all impact records, closure and tests from the fixed Git pair and full DELTA using each unit's platform view validated by Registration and its native environment. Reject mismatched endpoints or original unit requests.",
+        "Bind fixed endpoints for execution units and offline aggregation to digests of all records, nodes and edges. Native results provide reachability witnesses, every changed registration record and historical diagnostics. Judges receive the same registration view via registered direct dependencies."
       ],
       "requires": [
         "judge-filemap/delta-impact-closure",
@@ -90,21 +90,21 @@
     },
     {
       "id": "judge-filemap/incremental-preservation",
-      "title": "核对增量选测的适用条件",
-      "behavior": "变更之外的判定可沿用，前提是两端实际读取的输入已完整登记且谓词具有局部性。程序应在固定实例上把有限图的证明前提、输入映射和可观察输出对应起来。",
+      "title": "Check when incremental selection is valid",
+      "behavior": "Reuse decisions outside a change only when actual inputs at both revisions are fully registered and predicates are local. Connect finite graph proof assumptions to input mappings and observable output on a fixed instance.",
       "acceptance": [
-        "新增、删除和改向登记边都将相关端点纳入种子，删除的测试归属和成本可从基线追溯。",
-        "只有配对或测试记录、没有 test-execution 边时不会选测。可达结果必须是包含种子并对后继闭合的最小集合。"
+        "Added, deleted and redirected registration edges seed relevant endpoints. Trace deleted tests' ownership and cost to the base.",
+        "Pairings or test records alone select no tests without test-execution edges. Reachability must be the smallest successor-closed set containing the seeds."
       ],
-      "details": "适用前提是两端实际输入完整、依赖完整且每个谓词由其已登记输入决定。最小后继闭包可证明图上的覆盖关系，程序仍要从实际 DELTA 生成种子、保留最初入边以及变更和删除的影响。独立预期分别核新增或删除文件记录、边改向、测试配对变化和只在基线存在的测试边。应能把每项 selected 或 retired 回查到 test-execution 原边及具体起点。数学模型、编译接口、外部输入与实际运行分别列明证据。",
+      "details": "Assume complete actual inputs and dependencies at both revisions, with each predicate determined by its registered inputs. Least successor closure proves graph coverage. The program must still derive seeds from actual DELTA and preserve first incoming edges, changes and removals. Independently check added or deleted file records, redirected edges, changed test pairings and base-only test edges. Trace each selected or retired result to its original test-execution edge and specific starting point. Distinguish evidence for the mathematical model, compilation interfaces, external inputs and actual execution.",
       "requires": []
     },
     {
       "id": "judge-filemap/preserve-deleted-consumers",
-      "title": "核对删除路径的旧消费者",
-      "behavior": "候选删除文件及其登记时，从固定基线保留旧影响边、测试义务和成本。",
+      "title": "Recover prior consumers of deleted paths",
+      "behavior": "When a candidate removes a file and its registration, retain the old impact edges, test obligations and costs from the fixed base.",
       "acceptance": [
-        "在候选中查不到该路径时，报告仍能从原文件追到旧消费者、测试和旧成本引用。"
+        "Even when the path is absent from the candidate, trace the original file to its prior consumers, tests and cost references."
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses",
@@ -119,10 +119,10 @@
     },
     {
       "id": "judge-filemap/rename-delta",
-      "title": "分别核对改名的旧路径和新路径",
-      "behavior": "将重命名解释成删除旧路径、增加新路径，使用两端各自的归属和依赖作判定。",
+      "title": "Check both paths of a rename",
+      "behavior": "Treat a rename as deletion of the old path and addition of the new path. Apply ownership and dependencies at each respective endpoint.",
       "acceptance": [
-        "原字节完全相同的改名也产生 D 与 A，旧测试义务和新登记均可追踪。"
+        "Even a byte-identical rename produces D and A. Preserve traceability of old test obligations and new registrations."
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses"
@@ -135,10 +135,10 @@
     },
     {
       "id": "judge-filemap/select-dependent-tests",
-      "title": "按源码变化选择测试",
-      "behavior": "已登记源码发生修改时，沿显式边计算本次影响，只执行由闭包选中的项目或测试。",
+      "title": "Select dependent tests for source changes",
+      "behavior": "For changed registered source, compute impact over explicit edges and execute only projects or tests selected by closure.",
       "acceptance": [
-        "给一个已修改文件连接一条测试边，报告包含对应测试、文件变化及选中路径；与变化无关的测试不进入计划。"
+        "Connect a changed file to one test edge. Report the corresponding test, file change and selection path. Exclude unrelated tests from the plan."
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses"
@@ -151,20 +151,20 @@
     },
     {
       "id": "judge-filemap/traversal-provenance",
-      "title": "证明遍历结果的来源集合",
-      "behavior": "实际遍历向每条出边归并到达该边的种子 ID，并把同一身份的重复观察去重。",
+      "title": "Prove traversal provenance",
+      "behavior": "Merge the seed IDs reaching each outgoing edge during actual traversal, deduplicating observations with the same identity.",
       "acceptance": [
-        "以起点、边类型和终点的完整值标识边。键集合恰为已有键与本次出边键的并集。独立分配的等值边归并各自的原因，重复原因只记录一次，未遍历的边保留原值。"
+        "Identify edges by the complete source, type and destination. The key set equals the union of prior keys and current outgoing edge keys. Merge causes for separately allocated equal edges, record each cause once and preserve untraversed values."
       ],
       "requires": []
     },
     {
       "id": "judge-filemap/typed-graph-traversal",
-      "title": "追溯环、菱形和共享依赖",
-      "behavior": "遍历有限影响图时保留每个可达节点的全部起点和原有类型边，按端点及前驱给出见证。执行计划交由 routes 独立检查无环性。",
+      "title": "Trace cycles, diamonds and shared dependencies",
+      "behavior": "Retain all origins and original typed edges for every reachable node in a finite impact graph. Provide witnesses by endpoint and predecessor. Routes checks execution plan acyclicity separately.",
       "acceptance": [
-        "环会终止。菱形汇合处保留两个可达来源，非 test-execution 边不单独增加测试义务。",
-        "输入文件与读取它的文件均已登记时，runtime-input 关系保留读者路径，并继续选中读者下游的 test-execution 检查。项目分片同样参与传播。未登记读者和其他非法文件边在各受影响端点给出定位诊断。"
+        "Cycles terminate. Diamond joins retain both reachable sources. Edges other than test-execution create no test obligation by themselves.",
+        "When an input and its reader are both registered, runtime-input retains the reader path and selects downstream test-execution checks. Project shards also propagate impact. Locate unregistered readers and other invalid file edges at each affected endpoint."
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses"

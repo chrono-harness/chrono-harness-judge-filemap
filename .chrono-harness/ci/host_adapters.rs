@@ -107,9 +107,9 @@ pub fn deployed_roadmap_lock() -> &'static str {
 
 /// The native caller hashes the actual UTF-8 bytes embedded above.
 pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
-    ensures accepted == (script@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "b248dfca6b4c752c73c9de5d7d416e51640183c003c79b99fcf27449aaf73b47"@),
+    ensures accepted == (script@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "7071578958dfb8ea9bd9328119218c84a30fc1263ebe962a0324420dc8ebf90a"@),
 {
-    *script == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string() && *workflow == "b248dfca6b4c752c73c9de5d7d416e51640183c003c79b99fcf27449aaf73b47".to_string()
+    *script == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string() && *workflow == "7071578958dfb8ea9bd9328119218c84a30fc1263ebe962a0324420dc8ebf90a".to_string()
 }
 }
 
