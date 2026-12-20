@@ -460,6 +460,26 @@ fn plan_record_changes_seed_direct_and_predecessor_owners_at_either_endpoint() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn impact_views_reject_incomplete_or_over_budget_streams() {
+    use chrono_judge_filemap::registration::decode_view;
+    use std::io::Write;
+    let plain = vec![b'a'; 4096];
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&plain).unwrap();
+    let gzip = encoder.finish().unwrap();
+    assert_eq!(decode_view(plain.clone(), 4096).unwrap(), plain);
+    assert_eq!(decode_view(gzip.clone(), 4096).unwrap(), plain);
+    assert!(decode_view(plain, 4095).is_err());
+    assert!(decode_view(gzip.clone(), 4095).is_err());
+    assert!(decode_view(gzip[..gzip.len() - 1].to_vec(), 4096).is_err());
+    assert!(decode_view(gzip.repeat(2), 8192).is_err());
+    let mut corrupt = gzip;
+    *corrupt.last_mut().unwrap() ^= 1;
+    assert!(decode_view(corrupt, 4096).is_err());
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
     use chrono_judge_filemap::{collection_tests, decision, endpoint_tests};
     use serde_json::{Value, json};
@@ -1640,6 +1660,9 @@ fn delta_admission_uses_every_field_and_order_and_scheduling_projects_paths() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn response_lengths_accept_exact_partition_only() {
+    expect(policy::view_fits(256, 256, 0));
+    expect(!policy::view_fits(257, 256, 0));
+    expect(!policy::view_fits(256, 256, 1));
     expect(policy::complete_frame(0, 0, 0));
     expect(policy::complete_frame(2, 5, 7));
     expect(!policy::complete_frame(5, 3, 7));

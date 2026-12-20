@@ -69,12 +69,16 @@ mod registration;
 mod request;
 #[cfg(verus_keep_ghost)]
 pub use self::{
-    registration::{ReplyFields, reply_commits_match, reply_fields, required_registration_view},
+    registration::{
+        ReplyFields, reply_commits_match, reply_fields, required_registration_view, view_fits,
+    },
     request::{collection_request_matches, evaluation_code, finish_evaluation, request_id_matches},
 };
 #[cfg(not(verus_keep_ghost))]
 pub use crate::{
-    registration::{ReplyFields, reply_commits_match, reply_fields, required_registration_view},
+    registration::{
+        ReplyFields, reply_commits_match, reply_fields, required_registration_view, view_fits,
+    },
     request::{collection_request_matches, evaluation_code, finish_evaluation, request_id_matches},
 };
 

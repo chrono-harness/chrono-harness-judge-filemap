@@ -30,6 +30,8 @@ Read `selected_tests`, `reached` and endpoint-tagged `edges` on stdout. True res
 
 ## Schedule and collect checks
 
+FILEMAP sets `CHRONO_IMPACT_VIEWS_GZIP=1` only for the registration command `impact-views-v1`. The runner applies the configured command limit to the transmitted bytes. FILEMAP accepts plain JSON or one complete gzip member, caps the decoded JSON at 256 MiB, and rejects corrupt streams, extra members and trailing bytes before checking the endpoint identities. Large hosts need a registration release supporting this option. Git facts retain their existing limits.
+
 Set `"scheduling":true` in `endpoint-tests` for full CI scheduling. FILEMAP interprets both endpoints under scheduling rules and adds `reached`, `changed_paths` and its own `git_facts`. When reopening the Git reader it forwards the observed inherited environment to registration. Unset variables and excluded credentials remain absent. Readers resolve literal values from each endpoint configuration.
 
 Run `collection-tests-v1` in the host root with a `request` bound to this checkout and collection scope. Optional `migration` supplies registered `units` and the `originals` inventory. Collection validates effective inputs and returns `tests`, `retired_tests`, `findings`, `reached` and `git_facts`. Both queries read JSON from stdin, exit 0 on success and explain failures on stderr with exit 2. Handle all error findings even after a successful query.
