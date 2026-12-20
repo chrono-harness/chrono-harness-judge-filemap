@@ -480,6 +480,125 @@ fn impact_views_reject_incomplete_or_over_budget_streams() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn indexed_targets_round_trip_every_endpoint_and_reject_invalid_evidence() {
+    use chrono_judge_filemap::Impact;
+    use chrono_judge_filemap::{Record, RecordPair, impact_summary, wire_impact};
+    use flate2::{Compression, write::GzEncoder};
+    use serde_json::json;
+    use std::io::Write;
+    let (mut impact, _) = chrono_judge_filemap::produce(
+        &support::views("standard", "standard"),
+        &[support::delta("src.bin")],
+        support_classification::reply(&["src.bin"]),
+    );
+    let plain = serde_json::to_value(&impact).unwrap();
+    assert_eq!(wire_impact(impact.clone()).unwrap(), plain);
+    let record = Record {
+        path: "records".into(),
+        source_pointer: Some("/rows".into()),
+        targets: (0..18000)
+            .map(|n| format!("file:projects/shared/target-{n:06}"))
+            .collect(),
+        value: json!({"origin":"host"}),
+    };
+    let mut changed = record.clone();
+    changed.targets.insert("file:\"a\nb".into());
+    impact.records.insert(
+        "one".into(),
+        RecordPair {
+            base: Some(record.clone()),
+            candidate: Some(changed.clone()),
+        },
+    );
+    impact.records.insert(
+        "two".into(),
+        RecordPair {
+            base: None,
+            candidate: Some(record),
+        },
+    );
+    impact.records.insert(
+        "three".into(),
+        RecordPair {
+            base: Some(changed),
+            candidate: None,
+        },
+    );
+    let unscoped = serde_json::to_value(&impact).unwrap();
+    assert_eq!(wire_impact(impact.clone()).unwrap(), unscoped);
+    impact.inventory_sha256 = Some("a".repeat(64));
+    let original = serde_json::to_vec(&serde_json::to_value(&impact).unwrap()).unwrap();
+    let packed = wire_impact(impact.clone()).unwrap();
+    assert_eq!(wire_impact(impact).unwrap(), packed);
+    let bytes = serde_json::to_vec(&packed).unwrap();
+    assert!(bytes.len() < original.len() / 5);
+    let decoded: Impact = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&serde_json::to_value(decoded).unwrap()).unwrap(),
+        original
+    );
+    assert_eq!(
+        impact_summary(&bytes[..]).unwrap(),
+        impact_summary(&original[..]).unwrap()
+    );
+    let reject = |value: serde_json::Value| {
+        impact_summary(serde_json::to_vec(&value).unwrap().as_slice())
+            .unwrap_err()
+            .to_string()
+    };
+    let mut damaged = packed.clone();
+    damaged["records"]["records_sha256"] = json!("different");
+    assert!(reject(damaged).contains("digest mismatch"));
+    let mut damaged = packed.clone();
+    damaged["records"]["rows"]["one"]["base"]["targets"] = json!(["inline"]);
+    assert!(reject(damaged).contains("mixed inline"));
+    let hex = packed["records"]["target_index_v1"].as_str().unwrap();
+    for invalid in [
+        format!("{hex}00"),
+        hex[..hex.len() - 2].into(),
+        format!("{hex}{hex}"),
+        "zz".into(),
+    ] {
+        let mut damaged = packed.clone();
+        damaged["records"]["target_index_v1"] = json!(invalid);
+        reject(damaged);
+    }
+    let mut oversized = GzEncoder::new(Vec::new(), Compression::fast());
+    for _ in 0..=1024 {
+        oversized.write_all(&[0; 65536]).unwrap();
+    }
+    let mut damaged = packed.clone();
+    let payload: String = oversized
+        .finish()
+        .unwrap()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    damaged["records"]["target_index_v1"] = json!(payload);
+    assert!(reject(damaged).contains("oversized target index"));
+    for (body, diagnostic) in [
+        (r#"{"a":[0,0]}"#, "invalid target slots"),
+        (r#"{"a":[1,0]}"#, "invalid target slots"),
+        (r#"{"a":[999999]}"#, "missing target slot"),
+        (r#"{"a":[]}"#, "invalid target slots"),
+        (r#"{"a":[0],"a":[1]}"#, "noncanonical"),
+    ] {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(body.as_bytes()).unwrap();
+        let payload: String = gzip
+            .finish()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut damaged = packed.clone();
+        damaged["records"]["target_index_v1"] = json!(payload);
+        assert!(reject(damaged).contains(diagnostic));
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
     use chrono_judge_filemap::{collection_tests, decision, endpoint_tests};
     use serde_json::{Value, json};
