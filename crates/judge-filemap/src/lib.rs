@@ -246,7 +246,7 @@ pub fn edges(r: &Endpoint) -> BTreeSet<Edge> {
 /// Pure declaration-level impact. External input records are compared, not retained input bytes.
 /// Callers must supply factual, complete DELTA; the judge entrypoint binds it to fixed Git objects.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 43a3fcfb4bc6329ce41dd9ffa9266d49bdaca1c80a406b7cdfaeb2a0a2d9e2c9 Join decoded endpoint registries and serialize findings from register_record_change, insert_edge_seeds, closure_for_bound_roots, ambiguity, edge_problem, reached_edge and report_tests.
+// verus-boundary f5cd0348b4192107460270969e5987ce1300825731b97b80aac905020a355c99 Join decoded endpoint registries and serialize findings from register_record_change, changed_edge, insert_edge_seeds, closure_for_bound_roots, ambiguity, edge_problem, reached_edge and report_tests.
 pub fn produce(
     views: &Views,
     delta: &[Delta],
@@ -313,7 +313,7 @@ pub fn produce(
     ae.extend(workflow::edges(&workflow, "base"));
     be.extend(workflow::edges(&workflow, "candidate"));
     let edges = graph::union(&ae, &be);
-    for e in ae.symmetric_difference(&be) {
+    for e in edges.iter().filter_map(verified_graph::changed_edge) {
         let file_record = e
             .from
             .strip_prefix("file:")

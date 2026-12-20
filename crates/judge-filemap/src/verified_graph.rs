@@ -691,6 +691,16 @@ pub struct UnionEdge {
     pub origin: Origin,
 }
 
+/// Only edges added or removed between the two endpoints seed a change.
+pub fn changed_edge(row: &UnionEdge) -> (edge: Option<&Edge>)
+    ensures edge == if row.origin == Origin::Both { None } else { Some(&row.edge) },
+{
+    match row.origin {
+        Origin::Base | Origin::Candidate => Some(&row.edge),
+        Origin::Both => None,
+    }
+}
+
 impl Clone for UnionEdge {
     fn clone(&self) -> (out: Self)
         ensures out == *self,

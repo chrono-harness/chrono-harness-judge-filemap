@@ -321,7 +321,7 @@ fn declared_names(value: &Value) -> Vec<&str> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9173396389c107f8db0bf6f8944fc6d502ae72f1ac093c5be14393091b85527f Decode the five registry JSON documents and emit records according to inventory_rule, file_locator, selected_aliases, plan_owner_names and matching_targets.
+// verus-boundary feab4ddfa70acf9d368eea975253f08be9439d52886474c1aa0ac544fc32b894 Decode the five registry JSON documents and emit records according to inventory_rule, file_locator, selected_aliases, plan_owner_names, matching_targets and plan_has_claim.
 pub fn inventory(
     r: &Endpoint,
     nodes: &BTreeMap<String, NodeView>,
@@ -390,6 +390,18 @@ pub fn inventory(
                     test_aliases,
                     artifact_owners,
                 } => {
+                    let outputs: Vec<_> = r
+                        .filemap()
+                        .get("execution_scheduling")
+                        .filter(|_| artifact_owners)
+                        .into_iter()
+                        .flat_map(|policy| policy["claims"].as_object().unwrap())
+                        .flat_map(|(op, claim)| {
+                            declared_names(&claim["outputs"])
+                                .into_iter()
+                                .map(move |path| (op.as_str(), Some(path)))
+                        })
+                        .collect();
                     for (index, row) in v.as_array().unwrap().iter().enumerate() {
                         let id = row[identity].as_str().unwrap();
                         let target = match target_kind {
@@ -408,23 +420,16 @@ pub fn inventory(
                                     targets.insert(node);
                                 }
                             }
-                            if let Some(policy) = r.filemap().get("execution_scheduling") {
-                                for (operation, claims) in policy["claims"].as_object().unwrap() {
-                                    if declares_name(&declared_names(&claims["outputs"]), id) {
-                                        for (test, plan) in
-                                            r.filemap()["execution_plans"].as_object().unwrap()
-                                        {
-                                            if declares_name(
-                                                &declared_names(&plan["operations"]),
-                                                operation,
-                                            ) {
-                                                targets.extend(plan_targets(
-                                                    test,
-                                                    Some(plan),
-                                                    nodes,
-                                                ));
-                                            }
-                                        }
+                            let affected = matching_targets(&outputs, id);
+                            if !affected.is_empty() {
+                                for (test, plan) in
+                                    r.filemap()["execution_plans"].as_object().unwrap()
+                                {
+                                    if plan_has_claim(
+                                        &declared_names(&plan["operations"]),
+                                        &affected,
+                                    ) {
+                                        targets.extend(plan_targets(test, Some(plan), nodes));
                                     }
                                 }
                             }

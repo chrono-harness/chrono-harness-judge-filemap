@@ -2170,16 +2170,19 @@ fn typed_union_preserves_empty_and_single_endpoint_boundaries() {
     assert(policy::union_edge_keys(out@).to_set().contains(out@[0].edge.key()));
     assert(out[0].edge.key() == item.key());
     assert(out[0].origin == policy::Origin::Base);
+    expect(policy::changed_edge(&out[0]).is_some());
     let out = policy::union(&empty, &candidate);
     assert(out.len() == 1);
     assert(policy::union_edge_keys(out@).to_set().contains(out@[0].edge.key()));
     assert(out[0].edge.key() == item.key());
     assert(out[0].origin == policy::Origin::Candidate);
+    expect(policy::changed_edge(&out[0]).is_some());
     let out = policy::union(&base, &candidate);
     assert(out.len() == 1);
     assert(policy::union_edge_keys(out@).to_set().contains(out@[0].edge.key()));
     assert(out[0].edge.key() == item.key());
     assert(out[0].origin == policy::Origin::Both);
+    expect(policy::changed_edge(&out[0]).is_none());
     let cloned = out[0].clone();
     assert(cloned.edge.key() == item.key() && cloned.origin == policy::Origin::Both);
 }
