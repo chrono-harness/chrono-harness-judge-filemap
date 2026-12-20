@@ -675,7 +675,7 @@ pub fn collection_tests(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3767dd6d139cd19e06d21671666a844ef450b79320ca2f11db88bd1303f632fe Decode the supplied registration pair, call admit_native and read fixed Git facts for the native response.
+// verus-boundary b13bc738fba0823a97362888fc1154305088af0c91ea018042bb912b662a2ac6 Decode the supplied registration pair, call admit_native and read fixed Git facts for the native response.
 pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Result<Value, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -739,7 +739,7 @@ fn produce_for_request(
     Ok((impact, findings))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cd0a3c8cafa37dfd86710f78acfb925462ccb9b12b4338348a1382c03bf76653 Decode stdin and encode the decision from finish_evaluation, evaluation_code and evaluated_status with observed Git facts.
+// verus-boundary 439e208dd2d33d3804f3baa022f53ca6f0c3fe39bf53e3522d2deb566b9219ea Decode stdin and encode the decision from finish_evaluation, evaluation_code and evaluated_status with observed Git facts.
 pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
     let envelope: Value = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     let req = Request::new(envelope["request"].clone())?;

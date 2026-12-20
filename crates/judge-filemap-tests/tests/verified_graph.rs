@@ -20,6 +20,40 @@ use vstd::vpanic as panic;
 
 verus! {
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn compact_index_limits_and_restore_errors() {
+    use policy::target_policy::*;
+    expect(!try_index(false, BOUND));
+    expect(!try_index(true, 1048575));
+    expect(try_index(true, 1048576));
+    expect(try_index(true, BOUND));
+    expect(!try_index(true, add_cost(BOUND, 1)));
+    expect(!use_index(1000, 10, 276));
+    expect(use_index(BOUND, 10, 277));
+    expect(!use_index(BOUND + 1, 10, 277));
+    expect(!use_index(0, usize::MAX, 277));
+    expect(!ordered_slots(&[]));
+    expect(ordered_slots(&[0usize, 3, 5]));
+    expect(!ordered_slots(&[0usize, 3, 3]));
+    expect(!ordered_slots(&[2usize, 1]));
+    expect(matches!(charge(5, 5, 0, 1), Ok(0)));
+    match charge(4, 5, 1, 1) {
+        Err(e) => expect(e == "expanded targets exceed bound"),
+        Ok(_) => expect(false),
+    }
+    match charge(5, 5, 1, 1) {
+        Err(e) => expect(e == "missing target slot"),
+        Ok(_) => expect(false),
+    }
+    expect(complete_index(BOUND, 0));
+    expect(!complete_index(BOUND, 1));
+    expect(!canonical_index(0, true));
+    expect(!canonical_index(1, false));
+    expect(canonical_index(1, true));
+    proof { reveal_with_fuel(json_cost, 6); }
+    expect(target_cost(&[0u8, 10, 34, 92, 127]) == 16);
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn transport_and_consumer_boundaries() {
     use policy::{Consumer, Output, command_output, compressed_view, must_forward, terminated};
     expect(compressed_view(&[31u8,139]));

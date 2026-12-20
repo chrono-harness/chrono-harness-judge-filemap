@@ -31,7 +31,7 @@ pub mod adapter_workflow;
 pub use self::{
     adapter_fields::{
         FieldDifference, InventoryRule, declares_name, field_difference, inventory_rule,
-        matches_declaration, matching_targets, plan_has_claim,
+        matches_declaration, matching_targets, plan_has_claim, target_policy,
     },
     adapter_json::diagnostic,
     adapter_output::{evaluated_status, required_names},
@@ -42,7 +42,7 @@ pub use crate::{
     evaluated_status,
     records::{
         FieldDifference, InventoryRule, declares_name, field_difference, inventory_rule,
-        matches_declaration, matching_targets, plan_has_claim,
+        matches_declaration, matching_targets, plan_has_claim, target_policy,
     },
     required_names,
     strict_json::diagnostic,

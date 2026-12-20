@@ -211,6 +211,99 @@ pub struct RecordPair {
     pub base: Option<Record>,
     pub candidate: Option<Record>,
 }
+pub mod target_policy {
+    #[cfg(not(verus_keep_ghost))]
+    use vstd::prelude::verus;
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::*;
+
+    verus! {
+    pub const BOUND: usize = 64 * 1024 * 1024;
+
+    pub open spec fn byte_cost(b: u8) -> int {
+        if b == 34 || b == 92 || b == 8 || b == 9 || b == 10 || b == 12 || b == 13 { 2 }
+        else if b < 32 { 6 } else { 1 }
+    }
+
+    pub open spec fn json_cost(bytes: Seq<u8>, end: int) -> int
+        decreases end,
+    {
+        if end <= 0 { 3 } else { json_cost(bytes, end - 1) + byte_cost(bytes[end - 1]) }
+    }
+
+    /// One byte beyond the wire limit represents every ineligible larger size.
+    pub fn add_cost(a: usize, b: usize) -> (out: usize)
+        ensures out == if a + b > BOUND { BOUND + 1 } else { a + b },
+    {
+        if a > BOUND || b > BOUND - a { BOUND + 1 } else { a + b }
+    }
+
+    pub fn target_cost(bytes: &[u8]) -> (cost: usize)
+        ensures cost == if json_cost(bytes@, bytes.len() as int) > BOUND { BOUND + 1 }
+            else { json_cost(bytes@, bytes.len() as int) },
+    {
+        let mut cost: usize = 3;
+        for i in 0..bytes.len()
+            invariant cost == if json_cost(bytes@, i as int) > BOUND { BOUND + 1 }
+                else { json_cost(bytes@, i as int) },
+        {
+            let b = bytes[i];
+            let n: usize = if matches!(b, 34 | 92 | 10 | 13 | 9 | 8 | 12) { 2 }
+                else if b < 32 { 6 } else { 1 };
+            assert(n == byte_cost(bytes[i as int]));
+            cost = add_cost(cost, n);
+        }
+        cost
+    }
+
+    pub fn try_index(scoped: bool, bytes: usize) -> (yes: bool)
+        ensures yes == (scoped && 1048576 <= bytes <= BOUND),
+    { scoped && bytes >= 1024 * 1024 && bytes <= BOUND }
+
+    pub fn use_index(raw: usize, packed: usize, inline: usize) -> (yes: bool)
+        ensures yes == (raw <= BOUND && 2 * packed + 256 < inline),
+    { raw <= BOUND && inline > 256 && packed <= (inline - 257) / 2 }
+
+    pub fn ordered_slots(ids: &[usize]) -> (yes: bool)
+        ensures yes == (ids.len() > 0 && forall|i:int| 1 <= i < ids.len()
+            ==> ids@[i-1] < #[trigger] ids@[i]),
+    {
+        if ids.len() == 0 { return false; }
+        for i in 1..ids.len()
+            invariant ids.len() > 0, forall|j:int| 1 <= j < i
+                ==> ids@[j-1] < #[trigger] ids@[j],
+        {
+            if ids[i-1] >= ids[i] {
+                assert(ids@[i as int - 1] >= ids@[i as int]);
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn charge(remaining: usize, cost: usize, slot: usize, count: usize)
+        -> (out: Result<usize, &'static str>)
+        ensures match out {
+            Ok(left) => cost <= remaining && slot < count && left + cost == remaining,
+            Err(e) => (cost > remaining && e@ == "expanded targets exceed bound"@)
+                || (cost <= remaining && slot >= count && e@ == "missing target slot"@),
+        },
+    {
+        if cost > remaining { Err("expanded targets exceed bound") }
+        else if slot >= count { Err("missing target slot") }
+        else { Ok(remaining - cost) }
+    }
+
+    pub fn complete_index(size: usize, trailing: usize) -> (valid: bool)
+        ensures valid == (size <= BOUND && trailing == 0),
+    { size <= BOUND && trailing == 0 }
+
+    pub fn canonical_index(count: usize, same_encoding: bool) -> (valid: bool)
+        ensures valid == (count > 0 && same_encoding),
+    { count != 0 && same_encoding }
+    }
+}
+
 #[cfg(not(verus_keep_ghost))]
 pub use target_index::{decode_records, wire_impact};
 
@@ -223,7 +316,7 @@ mod target_index {
     use std::io::Read;
 
     type Rows = BTreeMap<String, RecordPair>;
-    const BOUND: usize = 64 * 1024 * 1024;
+    use super::target_policy::*;
 
     #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -233,6 +326,7 @@ mod target_index {
         records_sha256: String,
     }
 
+    // verus-boundary 8739579963e74c4aea17a3bc307f62305e4161150ca08a6f4e484f8e98b3e5fe Serialize ordered records through Serde into the SHA-256 writer.
     fn digest(rows: &Rows) -> Result<String, String> {
         let mut hash = digest_io::IoWrapper(Sha256::new());
         serde_json::to_writer(&mut hash, rows).map_err(|e| e.to_string())?;
@@ -240,32 +334,22 @@ mod target_index {
     }
 
     // Slots follow record ID order, base then candidate, skipping absent endpoints.
+    // verus-boundary f8cb722aae026e0aff4947edf9c9a1a04634a3c39b0ba5efa181d46812aea6c5 Borrow target sets in BTreeMap order through the standard base and candidate iterators.
     fn slots(rows: &mut Rows) -> impl Iterator<Item = &mut BTreeSet<String>> {
         rows.values_mut()
             .flat_map(|pair| pair.base.iter_mut().chain(&mut pair.candidate))
             .map(|record| &mut record.targets)
     }
 
-    fn target_cost(target: &str) -> usize {
-        // Include the quotes, the separator and JSON escape expansion.
-        3 + target
-            .bytes()
-            .map(|b| match b {
-                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
-                0..32 => 6,
-                _ => 1,
-            })
-            .sum::<usize>()
-    }
-
     /// Keep small or unscoped results in their public form. Only the judge wire
     /// shares repeated targets. Ordinary Impact serialization expands all rows.
+    // verus-boundary e0c89e9f425e894a44730ea9115ec3a5bbfcda9fc5161442d4cda581f1f318fe Encode Serde rows and gzip bytes according to target_cost, add_cost, try_index and use_index.
     pub fn wire_impact(mut impact: Impact) -> Result<Value, String> {
         let bytes: usize = slots(&mut impact.records)
             .flat_map(|set| set.iter())
-            .map(|target| target_cost(target))
-            .sum();
-        if impact.inventory_sha256.is_none() || !(1024 * 1024..=BOUND).contains(&bytes) {
+            .map(|target| target_cost(target.as_bytes()))
+            .fold(0, add_cost);
+        if !try_index(impact.inventory_sha256.is_some(), bytes) {
             return serde_json::to_value(impact).map_err(|e| e.to_string());
         }
         let mut rows = std::mem::take(&mut impact.records);
@@ -281,7 +365,7 @@ mod target_index {
         std::io::Write::write_all(&mut encoder, &raw).map_err(|e| e.to_string())?;
         let packed = encoder.finish().map_err(|e| e.to_string())?;
         let mut out = serde_json::to_value(impact).map_err(|e| e.to_string())?;
-        out["records"] = if raw.len() > BOUND || packed.len() * 2 + 256 >= bytes {
+        out["records"] = if !use_index(raw.len(), packed.len(), bytes) {
             restore(rows, index)
                 .and_then(|rows| serde_json::to_value(rows).map_err(|e| e.to_string()))?
         } else {
@@ -294,6 +378,7 @@ mod target_index {
         Ok(out)
     }
 
+    // verus-boundary 6f171eeea384908ef289a11b5f2520e9732d28b35ac8b0c49e782ee98bc99018 Read empty BTreeSet slots and insert decoded strings using ordered_slots and charge.
     fn restore(mut rows: Rows, index: BTreeMap<String, Vec<usize>>) -> Result<Rows, String> {
         let mut sets: Vec<_> = slots(&mut rows).collect();
         if sets.iter().any(|s| !s.is_empty()) {
@@ -301,24 +386,21 @@ mod target_index {
         }
         let mut remaining = BOUND;
         for (target, ids) in index {
-            if ids.is_empty() || ids.windows(2).any(|w| w[0] >= w[1]) {
+            if !ordered_slots(&ids) {
                 return Err("invalid target slots".into());
             }
-            let cost = target_cost(&target);
+            let cost = target_cost(target.as_bytes());
             for id in ids {
-                remaining = remaining
-                    .checked_sub(cost)
-                    .ok_or("expanded targets exceed bound")?;
-                sets.get_mut(id)
-                    .ok_or("missing target slot")?
-                    .insert(target.clone());
+                remaining = charge(remaining, cost, id, sets.len())?;
+                sets[id].insert(target.clone());
             }
         }
         Ok(rows)
     }
 
+    // verus-boundary 39ec78932607251d37b404482bcb6d15d802c48643445da93302f7cc47a6a05a Decode hex, gzip and Serde bytes, checking complete_index, canonical_index and equal_text on the record digest.
     fn expand(packed: Indexed) -> Result<Rows, String> {
-        if packed.target_index_v1.len() > BOUND {
+        if !complete_index(packed.target_index_v1.len(), 0) {
             return Err("oversized target index".into());
         }
         let bytes = hex::decode(packed.target_index_v1).map_err(|e| e.to_string())?;
@@ -329,21 +411,25 @@ mod target_index {
             .take(BOUND as u64 + 1)
             .read_to_end(&mut raw)
             .map_err(|e| e.to_string())?;
-        if raw.len() > BOUND || !decoder.into_inner().is_empty() {
+        if !complete_index(raw.len(), decoder.into_inner().len()) {
             return Err("oversized target index or trailing gzip data".into());
         }
         let index: BTreeMap<String, Vec<usize>> =
             serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-        if index.is_empty() || serde_json::to_vec(&index).map_err(|e| e.to_string())? != raw {
+        if !canonical_index(
+            index.len(),
+            serde_json::to_vec(&index).map_err(|e| e.to_string())? == raw,
+        ) {
             return Err("noncanonical target index".into());
         }
         let rows = restore(packed.rows, index)?;
-        if digest(&rows)? != packed.records_sha256 {
+        if !equal_text(&digest(&rows)?, &packed.records_sha256) {
             return Err("indexed record digest mismatch".into());
         }
         Ok(rows)
     }
 
+    // verus-boundary 0c40b119a9c7806ca7f4dfb55e90139924e2d148c7f3cfbf47aa5dec76411cb1 Dispatch Serde deserialization by the JSON type of target_index_v1.
     pub fn decode_records<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Rows, D::Error> {
         use serde::de::Error;
         let value = Value::deserialize(d)?;
