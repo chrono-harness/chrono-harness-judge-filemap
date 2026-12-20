@@ -211,6 +211,150 @@ pub struct RecordPair {
     pub base: Option<Record>,
     pub candidate: Option<Record>,
 }
+#[cfg(not(verus_keep_ghost))]
+pub use target_index::{decode_records, wire_impact};
+
+#[cfg(not(verus_keep_ghost))]
+mod target_index {
+    use super::*;
+    use crate::Impact;
+    use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    type Rows = BTreeMap<String, RecordPair>;
+    const BOUND: usize = 64 * 1024 * 1024;
+
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Indexed {
+        rows: Rows,
+        target_index_v1: String,
+        records_sha256: String,
+    }
+
+    fn digest(rows: &Rows) -> Result<String, String> {
+        let mut hash = digest_io::IoWrapper(Sha256::new());
+        serde_json::to_writer(&mut hash, rows).map_err(|e| e.to_string())?;
+        Ok(hex::encode(hash.0.finalize()))
+    }
+
+    // Slots follow record ID order, base then candidate, skipping absent endpoints.
+    fn slots(rows: &mut Rows) -> impl Iterator<Item = &mut BTreeSet<String>> {
+        rows.values_mut()
+            .flat_map(|pair| pair.base.iter_mut().chain(&mut pair.candidate))
+            .map(|record| &mut record.targets)
+    }
+
+    fn target_cost(target: &str) -> usize {
+        // Include the quotes, the separator and JSON escape expansion.
+        3 + target
+            .bytes()
+            .map(|b| match b {
+                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
+                0..32 => 6,
+                _ => 1,
+            })
+            .sum::<usize>()
+    }
+
+    /// Keep small or unscoped results in their public form. Only the judge wire
+    /// shares repeated targets. Ordinary Impact serialization expands all rows.
+    pub fn wire_impact(mut impact: Impact) -> Result<Value, String> {
+        let bytes: usize = slots(&mut impact.records)
+            .flat_map(|set| set.iter())
+            .map(|target| target_cost(target))
+            .sum();
+        if impact.inventory_sha256.is_none() || !(1024 * 1024..=BOUND).contains(&bytes) {
+            return serde_json::to_value(impact).map_err(|e| e.to_string());
+        }
+        let mut rows = std::mem::take(&mut impact.records);
+        let records_sha256 = digest(&rows)?;
+        let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (slot, targets) in slots(&mut rows).enumerate() {
+            for target in std::mem::take(targets) {
+                index.entry(target).or_default().push(slot);
+            }
+        }
+        let raw = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+        std::io::Write::write_all(&mut encoder, &raw).map_err(|e| e.to_string())?;
+        let packed = encoder.finish().map_err(|e| e.to_string())?;
+        let mut out = serde_json::to_value(impact).map_err(|e| e.to_string())?;
+        out["records"] = if raw.len() > BOUND || packed.len() * 2 + 256 >= bytes {
+            restore(rows, index)
+                .and_then(|rows| serde_json::to_value(rows).map_err(|e| e.to_string()))?
+        } else {
+            json!(Indexed {
+                rows,
+                target_index_v1: hex::encode(packed),
+                records_sha256
+            })
+        };
+        Ok(out)
+    }
+
+    fn restore(mut rows: Rows, index: BTreeMap<String, Vec<usize>>) -> Result<Rows, String> {
+        let mut sets: Vec<_> = slots(&mut rows).collect();
+        if sets.iter().any(|s| !s.is_empty()) {
+            return Err("mixed inline and indexed targets".into());
+        }
+        let mut remaining = BOUND;
+        for (target, ids) in index {
+            if ids.is_empty() || ids.windows(2).any(|w| w[0] >= w[1]) {
+                return Err("invalid target slots".into());
+            }
+            let cost = target_cost(&target);
+            for id in ids {
+                remaining = remaining
+                    .checked_sub(cost)
+                    .ok_or("expanded targets exceed bound")?;
+                sets.get_mut(id)
+                    .ok_or("missing target slot")?
+                    .insert(target.clone());
+            }
+        }
+        Ok(rows)
+    }
+
+    fn expand(packed: Indexed) -> Result<Rows, String> {
+        if packed.target_index_v1.len() > BOUND {
+            return Err("oversized target index".into());
+        }
+        let bytes = hex::decode(packed.target_index_v1).map_err(|e| e.to_string())?;
+        let mut decoder = GzDecoder::new(bytes.as_slice());
+        let mut raw = Vec::new();
+        decoder
+            .by_ref()
+            .take(BOUND as u64 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| e.to_string())?;
+        if raw.len() > BOUND || !decoder.into_inner().is_empty() {
+            return Err("oversized target index or trailing gzip data".into());
+        }
+        let index: BTreeMap<String, Vec<usize>> =
+            serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        if index.is_empty() || serde_json::to_vec(&index).map_err(|e| e.to_string())? != raw {
+            return Err("noncanonical target index".into());
+        }
+        let rows = restore(packed.rows, index)?;
+        if digest(&rows)? != packed.records_sha256 {
+            return Err("indexed record digest mismatch".into());
+        }
+        Ok(rows)
+    }
+
+    pub fn decode_records<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Rows, D::Error> {
+        use serde::de::Error;
+        let value = Value::deserialize(d)?;
+        if value["target_index_v1"].is_string() {
+            expand(serde_json::from_value(value).map_err(D::Error::custom)?)
+                .map_err(D::Error::custom)
+        } else {
+            serde_json::from_value(value).map_err(D::Error::custom)
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg(not(verus_keep_ghost))]
 pub struct Change {

@@ -80,7 +80,7 @@ pub mod registration;
 #[cfg(not(verus_keep_ghost))]
 use graph::{Closure, Edge, EdgeKind, Origin, Seed, UnionEdge};
 #[cfg(not(verus_keep_ghost))]
-pub use records::{Change, Record, RecordPair};
+pub use records::{Change, Record, RecordPair, wire_impact};
 #[cfg(not(verus_keep_ghost))]
 use registration::{Endpoint, NodeKind, NodeView, Views};
 #[cfg(not(verus_keep_ghost))]
@@ -149,6 +149,7 @@ pub struct Impact {
     /// All declaration records, node definitions and union edges before scoped selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inventory_sha256: Option<String>,
+    #[serde(deserialize_with = "records::decode_records")]
     pub records: BTreeMap<String, RecordPair>,
     pub changes: Vec<Change>,
     pub nodes: BTreeMap<String, NodePair>,
@@ -712,7 +713,7 @@ pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Resul
     let (impact, findings) = produce_for_request(&req, &registration.impact_views, &mut reader)?;
     let facts = reader.observation()?;
     reader.close()?;
-    Ok(json!({"impact":impact,"findings":findings,"git_facts":facts}))
+    Ok(json!({"impact":records::wire_impact(impact)?,"findings":findings,"git_facts":facts}))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -763,10 +764,7 @@ pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
     let (status, findings) = match result {
         Ok((impact, findings, view)) => {
             let status = evaluated_status(findings.len());
-            outputs.insert(
-                "impact".into(),
-                serde_json::to_value(impact).map_err(|e| e.to_string())?,
-            );
+            outputs.insert("impact".into(), records::wire_impact(impact)?);
             if let Some(view) = view {
                 outputs.insert("registration_view".into(), view);
             }
