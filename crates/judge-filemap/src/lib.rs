@@ -76,9 +76,7 @@ struct CandidateTests<'a>(&'a BTreeMap<String, NodeView>);
 #[cfg(not(verus_keep_ghost))]
 impl verified_graph::CandidateTestLookup for CandidateTests<'_> {
     fn is_test(&self, node: &str) -> bool {
-        self.0
-            .get(node)
-            .is_some_and(|row| row.kind == NodeKind::Test)
+        verified_graph::candidate_test(self.0.get(node).map(|row| row.kind))
     }
 }
 
@@ -159,12 +157,13 @@ pub fn scope_impact(impact: &mut Impact) -> Result<(), String> {
     let reached = &impact.closure.reached;
     let changes: BTreeSet<_> = impact.changes.iter().map(|change| &change.record).collect();
     impact.records.retain(|id, pair| {
-        changes.contains(id)
-            || pair
-                .base
-                .iter()
-                .chain(&pair.candidate)
-                .any(|record| record.targets.iter().any(|node| reached.contains_key(node)))
+        let targets =
+            |record: &Record| record.targets.iter().any(|node| reached.contains_key(node));
+        verified_graph::keep_record(
+            changes.contains(id),
+            pair.base.as_ref().is_some_and(targets),
+            pair.candidate.as_ref().is_some_and(targets),
+        )
     });
     impact.nodes.retain(|node, _| reached.contains_key(node));
     impact
@@ -428,13 +427,12 @@ pub fn produce(
             } else {
                 &declared_be
             };
-            let from = inventory.get(&edge.from).or_else(|| {
-                if !declared.contains(edge) {
-                    an.get(&edge.from).or_else(|| bn.get(&edge.from))
-                } else {
-                    None
-                }
-            });
+            let from = verified_graph::source_view(
+                inventory.get(&edge.from),
+                declared.contains(edge),
+                an.get(&edge.from),
+                bn.get(&edge.from),
+            );
             let to = inventory.get(&edge.to);
             let valid = from
                 .zip(to)

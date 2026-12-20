@@ -2,6 +2,8 @@
 #[cfg(not(verus_keep_ghost))]
 pub use crate::registration::NodeKind;
 use core::cmp::Ordering;
+#[cfg(verus_keep_ghost)]
+pub use registration::NodeKind;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -110,8 +112,22 @@ pub use crate::classification::policy as document_policy;
 #[cfg(verus_keep_ghost)]
 pub use classification::policy as document_policy;
 
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn endpoint_role(node: NodeKind) -> EndpointRole {
+verus! {
+pub open spec fn node_role(node: NodeKind) -> EndpointRole {
+    match node {
+        NodeKind::File => EndpointRole::File,
+        NodeKind::Project => EndpointRole::Project,
+        NodeKind::Script => EndpointRole::Script,
+        NodeKind::Test => EndpointRole::Test,
+        NodeKind::Judge => EndpointRole::Judge,
+        NodeKind::Operation => EndpointRole::Operation,
+        _ => EndpointRole::Resource,
+    }
+}
+
+pub(crate) fn endpoint_role(node: NodeKind) -> (role: EndpointRole)
+    ensures role == node_role(node),
+{
     match node {
         NodeKind::File => EndpointRole::File,
         NodeKind::Project => EndpointRole::Project,
@@ -124,9 +140,30 @@ pub(crate) fn endpoint_role(node: NodeKind) -> EndpointRole {
 }
 
 /// Keep the public registration-type entry point for Rust callers.
-#[cfg(not(verus_keep_ghost))]
-pub fn valid_types(kind: EdgeKind, from: NodeKind, to: NodeKind) -> bool {
+pub fn valid_types(kind: EdgeKind, from: NodeKind, to: NodeKind) -> (ok: bool)
+    ensures ok == permitted_types(kind, node_role(from), node_role(to)),
+{
     valid_node_roles(kind, endpoint_role(from), endpoint_role(to))
+}
+
+pub fn candidate_test(kind: Option<NodeKind>) -> (test: bool)
+    ensures test == (kind == Some(NodeKind::Test)),
+{
+    matches!(kind, Some(NodeKind::Test))
+}
+
+/// Only workflow-generated edges may use a trigger present at the other endpoint.
+pub fn source_view<T>(local: Option<T>, declared: bool, base: Option<T>, candidate: Option<T>)
+    -> (selected: Option<T>)
+    ensures selected == if local is Some || declared { local }
+        else if base is Some { base } else { candidate },
+{
+    if local.is_some() || declared { local } else if base.is_some() { base } else { candidate }
+}
+
+pub fn keep_record(changed: bool, reached_base: bool, reached_candidate: bool) -> (keep: bool)
+    ensures keep == (changed || reached_base || reached_candidate),
+{ changed || reached_base || reached_candidate }
 }
 
 #[cfg(verus_keep_ghost)]
@@ -5525,6 +5562,27 @@ pub open spec fn reached_by_seed(t: &Topology, seeds: Seq<Seed>) -> Set<(Seq<u8>
     let visits = |i: int| seed_order(t, i).to_set();
     all_members(seeds.len() as int, visits).filter(|i: usize| i < t.names.len()).map(|i: usize|
         (t.names@[i as int].spec_bytes(), all_causes(seeds, seeds.len() as int, visits, i)))
+}
+
+/// The same topology must justify the roots, reached nodes and witnesses.
+pub open spec fn closure_matches(t: &Topology, edges: Seq<UnionEdge>, seeds: Seq<Seed>, result: Closure) -> bool {
+    &&& seed_topology_matches(t, seeds)
+    &&& name_members(t.names@) == endpoint_names(edges) + seed_node_names(seeds)
+    &&& forall|row: int| 0 <= row < t.edge_rows.len() ==>
+        source_row_matches(#[trigger] t.edge_rows@[row]@, edges, t.names@[row].spec_bytes())
+    &&& witness_table(result.predecessors@, t, seeds, seeds.len() as int)
+    &&& reached_rows(result.reached.view()) == reached_by_seed(t, seeds)
+    &&& forall|edge: Edge| #[trigger] visited_edge(t, seeds.len() as int, edge)
+        <==> exists|at: int| 0 <= at < result.traversed.len() && (#[trigger] result.traversed@[at]).edge == edge
+}
+
+pub fn closure_for_bound_roots<'a>(edges: &'a [UnionEdge], seeds: &'a [Seed]) -> (out: Closure)
+    ensures exists|t: Topology<'a>| #[trigger] closure_matches(&t, edges@, seeds@, out),
+{
+    let topology = seed_topology(edges, seeds);
+    let result = publish_closure(&topology, seeds);
+    assert(closure_matches(&topology, edges@, seeds@, result));
+    result
 }
 
 pub fn publish_closure(t: &Topology, seeds: &[Seed]) -> (out: Closure)

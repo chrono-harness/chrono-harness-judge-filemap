@@ -19,6 +19,20 @@ use vstd::string::StringSliceAdditionalSpecFns;
 use vstd::vpanic as panic;
 
 verus! {
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn source_and_record_cases() {
+    expect(policy::source_view(None, true, Some(1u8), Some(2)).is_none());
+    expect(matches!(policy::source_view(None, false, Some(1u8), Some(2)),Some(1)));
+    expect(matches!(policy::source_view(Some(3u8), false, Some(1), Some(2)),Some(3)));
+    expect(matches!(policy::source_view(None, false, None, Some(2u8)),Some(2)));
+    expect(policy::keep_record(true,false,false));
+    expect(policy::keep_record(false,true,false));
+    expect(policy::keep_record(false,false,true));
+    expect(!policy::keep_record(false,false,false));
+    expect(!policy::candidate_test(Some(policy::NodeKind::Project)));
+    expect(policy::candidate_test(Some(policy::NodeKind::Test)));
+}
+
 proof fn plan_fixture_owners(actions: Seq<policy::PlanAction>, ops: Seq<policy::PlanOperation>)
     requires actions.len() == 5, ops.len() == 3,
         actions[0].role == policy::EndpointRole::Script, actions[2].role == policy::EndpointRole::Project,

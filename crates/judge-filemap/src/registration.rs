@@ -72,9 +72,9 @@ use std::{
     path::Path,
 };
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+verus! {
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq, Deserialize), serde(rename_all = "lowercase"))]
 pub enum NodeKind {
     File,
     Project,
@@ -85,6 +85,7 @@ pub enum NodeKind {
     Tool,
     Environment,
     Operation,
+}
 }
 
 #[cfg(not(verus_keep_ghost))]

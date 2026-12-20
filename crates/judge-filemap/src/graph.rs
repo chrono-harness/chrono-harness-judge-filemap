@@ -389,11 +389,7 @@ mod native {
         Ok(closure_for_bound_roots(edges, seeds))
     }
 
-    /// The impact producer encodes the root node in every ID. Public callers first check this binding.
-    pub(crate) fn closure_for_bound_roots(edges: &[UnionEdge], seeds: &[Seed]) -> Closure {
-        let topology = crate::verified_graph::seed_topology(edges, seeds);
-        crate::verified_graph::publish_closure(&topology, seeds)
-    }
+    pub(crate) use crate::verified_graph::closure_for_bound_roots;
 
     impl Closure {
         pub fn selected_tests(&self) -> BTreeSet<String> {
