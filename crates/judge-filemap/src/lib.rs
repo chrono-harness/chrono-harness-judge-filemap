@@ -8,6 +8,28 @@ use vstd::prelude::*;
 use super::RequiredTest;
 
 verus! {
+pub fn admit_native(expected: &str, actual: &str, pair: bool, env: bool)
+    -> (result: Result<(), &'static str>)
+    ensures result == if expected@.len() == 0 || expected@ != actual@ {
+        Err("native registration request identity differs")
+    } else if !pair { Err("native registration commit pair differs") }
+    else if !env { Err("native registration environments are missing") } else { Ok(()) },
+{
+    if expected.is_empty() || expected != actual { Err("native registration request identity differs") }
+    else if !pair { Err("native registration commit pair differs") }
+    else if !env { Err("native registration environments are missing") }
+    else { Ok(()) }
+}
+
+pub fn environment_result(error: Option<&String>) -> (out: Result<(),String>)
+    ensures match error {
+        None => out is Ok,
+        Some(message) => out matches Err(e) && e@ == message@,
+    },
+{
+    match error { None => Ok(()), Some(error) => Err(error.clone()) }
+}
+
 /// The public summary retains every requested test's node, in the original report order.
 pub fn required_names(tests: Vec<RequiredTest>) -> (names: Vec<String>)
     ensures names@ == tests@.map_values(|test: RequiredTest| test.node),
@@ -68,13 +90,14 @@ use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(verus_keep_ghost))]
-use verified_graph::{finding_origin, valid_types};
+use verified_graph::finding_origin;
 
 #[cfg(not(verus_keep_ghost))]
 struct CandidateTests<'a>(&'a BTreeMap<String, NodeView>);
 
 #[cfg(not(verus_keep_ghost))]
 impl verified_graph::CandidateTestLookup for CandidateTests<'_> {
+    // verus-boundary 13d0ea29b37bd64b329311ffc2e548c0958b99181c60f6dbb873f7b9d050c5a4 Observe the decoded candidate node kind for candidate_test.
     fn is_test(&self, node: &str) -> bool {
         verified_graph::candidate_test(self.0.get(node).map(|row| row.kind))
     }
@@ -143,6 +166,7 @@ pub struct Impact {
 /// Keep the witnesses a unit acts on. Offline collection repeats this operation
 /// against its fixed endpoints, including the digest of the complete inventory.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a3d9ce0b198b41ed5b0f8dd80e98c293fc6aa51cfd6bbd299614e0dcf95c0017 Hash the canonical Serde inventory and project records selected by keep_record and reached BTreeMap membership.
 pub fn scope_impact(impact: &mut Impact) -> Result<(), String> {
     use sha2::{Digest, Sha256};
 
@@ -174,6 +198,7 @@ pub fn scope_impact(impact: &mut Impact) -> Result<(), String> {
 
 /// Decode the complete public impact before projecting fields used by projects and costs.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2a04bd61c429f6ab6f13f2534d3da9a27102cb7a76f6794d31ad021e37882b7d Read and decode the public JSON impact using the host's Serde representation.
 pub fn impact_summary(input: impl std::io::Read) -> Result<Value, serde_json::Error> {
     // The judge protocol hands its consumers a JSON value. Decode from that same
     // representation so a rejected field keeps the original Serde diagnostic.
@@ -183,6 +208,7 @@ pub fn impact_summary(input: impl std::io::Read) -> Result<Value, serde_json::Er
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 264157f564d294f0302006ae34f79b0e543b8c81af3c4a2756a88cf70073227c Serialize ordered reached keys and required_names into the cost and project wire format.
 fn summarize(impact: Impact) -> Value {
     json!({
         "schema": impact.schema,
@@ -197,6 +223,7 @@ fn summarize(impact: Impact) -> Value {
 /// Read explicit edges. Consistency adapters may consume this inventory; it
 /// never discovers an input or creates an authoritative dependency.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dc8ea678f96714d72bb2d2d6709b8b9bae7438127b786763de08d37d46b17676 Decode typed FILEMAP file and project edge JSON into a standard BTreeSet.
 pub fn edges(r: &Endpoint) -> BTreeSet<Edge> {
     let mut out = BTreeSet::new();
     let mut add = |from: &str, e: &Value| {
@@ -219,6 +246,7 @@ pub fn edges(r: &Endpoint) -> BTreeSet<Edge> {
 /// Pure declaration-level impact. External input records are compared, not retained input bytes.
 /// Callers must supply factual, complete DELTA; the judge entrypoint binds it to fixed Git objects.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 43a3fcfb4bc6329ce41dd9ffa9266d49bdaca1c80a406b7cdfaeb2a0a2d9e2c9 Join decoded endpoint registries and serialize findings from register_record_change, insert_edge_seeds, closure_for_bound_roots, ambiguity, edge_problem, reached_edge and report_tests.
 pub fn produce(
     views: &Views,
     delta: &[Delta],
@@ -434,10 +462,11 @@ pub fn produce(
                 bn.get(&edge.from),
             );
             let to = inventory.get(&edge.to);
-            let valid = from
-                .zip(to)
-                .is_some_and(|(f, t)| valid_types(edge.kind, f.kind, t.kind));
-            if let Some(issue) = finding_origin::problem(from.is_some(), to.is_some(), valid) {
+            if let Some(issue) = verified_graph::edge_problem(
+                edge.kind,
+                from.map(|node| node.kind),
+                to.map(|node| node.kind),
+            ) {
                 let message = match issue {
                     finding_origin::EdgeProblem::MissingSource => {
                         format!("missing source node {}", edge.from)
@@ -538,6 +567,7 @@ pub fn produce(
 /// Final admission continues to use produce_for_request with actual validated inputs.
 /// Query declaration-level test obligations from two fixed commits of this host.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 89166736ad8cf63af7728653dd6a226467f407ea8ed995af17fcb9ba4eea6a58 Read fixed Git snapshots, call Registration and Mixed, encode the scheduling_paths projection and optional witnesses.
 pub fn endpoint_tests(root: &std::path::Path, input: impl std::io::Read) -> Result<Value, String> {
     #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -600,6 +630,7 @@ pub fn endpoint_tests(root: &std::path::Path, input: impl std::io::Read) -> Resu
 /// Scheduling projects fixed endpoints. Collection projects the caller's validated
 /// registration view and effective inputs, including historical conversion.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a8f5043ea30cbbde42e9564fbe3913dae69c94a093fb15073a9dc0b0c119b7cc Decode collection_request_matches inputs, read Git and Registration views and emit the selected tests and process evidence.
 pub fn collection_tests(
     root: &std::path::Path,
     input: impl std::io::Read,
@@ -643,6 +674,7 @@ pub fn collection_tests(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3767dd6d139cd19e06d21671666a844ef450b79320ca2f11db88bd1303f632fe Decode the supplied registration pair, call admit_native and read fixed Git facts for the native response.
 pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Result<Value, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -666,18 +698,15 @@ pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Resul
         return Err("FILEMAP native impact requires this checkout and a collection scope".into());
     }
     let registration = query.registration;
-    if query.native_request_id.is_empty() || registration.request_id != query.native_request_id {
-        return Err("native registration request identity differs".into());
-    }
-    if !registration::reply_commits_match(
-        [&req.base.commit, &req.candidate.commit],
-        Some((&registration.commits[0], &registration.commits[1])),
-    ) {
-        return Err("native registration commit pair differs".into());
-    }
-    if registration.impact_views.environments.is_none() {
-        return Err("native registration environments are missing".into());
-    }
+    admit_native(
+        &query.native_request_id,
+        &registration.request_id,
+        registration::reply_commits_match(
+            [&req.base.commit, &req.candidate.commit],
+            Some((&registration.commits[0], &registration.commits[1])),
+        ),
+        registration.impact_views.environments.is_some(),
+    )?;
     let mut reader = runtime::Reader::open(root, json!({"mode":"request","request":req.raw}))?;
     verify_request_endpoints(&req, &mut reader)?;
     let (impact, findings) = produce_for_request(&req, &registration.impact_views, &mut reader)?;
@@ -687,6 +716,7 @@ pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Resul
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7b9547240278ac75d680ab5e1c45bfdf49edb83259af4e7bb5362a45f413e678 Request classification from Mixed and pass environment_result and the scoped JSON projection to the caller.
 fn produce_for_request(
     req: &Request,
     views: &Views,
@@ -700,9 +730,7 @@ fn produce_for_request(
         reader,
         path,
     )?;
-    if let Some(error) = &views.environment_error {
-        return Err(error.clone());
-    }
+    environment_result(views.environment_error.as_ref())?;
     let (mut impact, findings) = produce(views, &req.delta, changes);
     if req.scope.is_some() {
         scope_impact(&mut impact)?;
@@ -710,6 +738,7 @@ fn produce_for_request(
     Ok((impact, findings))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cd0a3c8cafa37dfd86710f78acfb925462ccb9b12b4338348a1382c03bf76653 Decode stdin and encode the decision from finish_evaluation, evaluation_code and evaluated_status with observed Git facts.
 pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
     let envelope: Value = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     let req = Request::new(envelope["request"].clone())?;
@@ -761,6 +790,7 @@ pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
     Ok(json!({"status":status,"findings":findings,"outputs":outputs}))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3024087d3eb211980d346e4c55ad73436fd568e3fbbfd8ab3193d1b06c1280e8 Read both tree IDs and Git DELTA in request order for admit_tree and admit_delta.
 fn verify_request_endpoints(req: &Request, reader: &mut runtime::Reader) -> Result<(), String> {
     verified_graph::admit_tree(&req.base.tree, &reader.verify_tree("base")?)?;
     verified_graph::admit_tree(&req.candidate.tree, &reader.verify_tree("candidate")?)?;
@@ -769,6 +799,7 @@ fn verify_request_endpoints(req: &Request, reader: &mut runtime::Reader) -> Resu
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d2f8055f0ed2bc7043dd25f58ee27b0c5e13bc2a10e87fa8e46ba1fffe72ea14 Read bound Git and Registration views and attach the must_forward result to the impact response.
 fn evaluate(
     req: &Request,
     reader: &mut runtime::Reader,

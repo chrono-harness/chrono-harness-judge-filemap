@@ -28,6 +28,7 @@ pub fn effective_child_path<T>(
 
 /// Scheduling opens a new Git reader with the values the parent observed.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b37407026f99b7ca1dfcc0fc34502c8e2d7a6e2bf2fac4a1e7559beb1180a0cd Decode optional inherited JSON environment values and bind the effective_child_path result.
 pub(crate) fn child_environment(
     search_path: Option<String>,
     inherited: Option<&Value>,

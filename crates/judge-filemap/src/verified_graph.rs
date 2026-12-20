@@ -53,9 +53,9 @@ pub use crate::{
 #[path = "runtime.rs"]
 mod runtime;
 #[cfg(not(verus_keep_ghost))]
-pub use crate::runtime::complete_frame;
+pub use crate::runtime::{Output, command_output, complete_frame, terminated, transport_result};
 #[cfg(verus_keep_ghost)]
-pub use runtime::complete_frame;
+pub use runtime::{Output, command_output, complete_frame, terminated, transport_result};
 
 #[cfg(verus_keep_ghost)]
 #[path = "cost_inputs.rs"]
@@ -72,14 +72,16 @@ mod request;
 #[cfg(verus_keep_ghost)]
 pub use self::{
     registration::{
-        ReplyFields, reply_commits_match, reply_fields, required_registration_view, view_fits,
+        Consumer, ReplyFields, compressed_view, must_forward, reply_commits_match, reply_fields,
+        required_registration_view, view_fits,
     },
     request::{collection_request_matches, evaluation_code, finish_evaluation, request_id_matches},
 };
 #[cfg(not(verus_keep_ghost))]
 pub use crate::{
     registration::{
-        ReplyFields, reply_commits_match, reply_fields, required_registration_view, view_fits,
+        Consumer, ReplyFields, compressed_view, must_forward, reply_commits_match, reply_fields,
+        required_registration_view, view_fits,
     },
     request::{collection_request_matches, evaluation_code, finish_evaluation, request_id_matches},
 };
@@ -150,6 +152,24 @@ pub fn candidate_test(kind: Option<NodeKind>) -> (test: bool)
     ensures test == (kind == Some(NodeKind::Test)),
 {
     matches!(kind, Some(NodeKind::Test))
+}
+
+/// Classify missing endpoints before checking their registered roles.
+pub fn edge_problem(kind: EdgeKind, source: Option<NodeKind>, target: Option<NodeKind>)
+    -> (out: Option<finding_origin::EdgeProblem>)
+    ensures out == match (source, target) {
+        (None, _) => Some(finding_origin::EdgeProblem::MissingSource),
+        (_, None) => Some(finding_origin::EdgeProblem::MissingTarget),
+        (Some(a), Some(b)) => if permitted_types(kind,node_role(a),node_role(b)) {
+            None
+        } else { Some(finding_origin::EdgeProblem::InvalidType) },
+    },
+{
+    let valid = match (source,target) {
+        (Some(a),Some(b)) => valid_types(kind,a,b),
+        _ => false,
+    };
+    finding_origin::problem(source.is_some(),target.is_some(),valid)
 }
 
 /// Only workflow-generated edges may use a trigger present at the other endpoint.

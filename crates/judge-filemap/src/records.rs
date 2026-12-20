@@ -9,6 +9,25 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Only a physical FILEMAP file row may carry a fragment locator.
+pub fn file_locator<T>(scope: &str, collection: &str, locator: Option<T>) -> (out: Option<T>)
+    ensures out == if scope@ == "filemap"@ && collection@ == "files"@ { locator } else { None },
+{
+    if equal_text(scope, "filemap") && equal_text(collection, "files") { locator } else { None }
+}
+
+pub fn converted_schema(observed: Option<u64>, original: u64) -> (converted: bool)
+    ensures converted == (observed != Some(original)),
+{ match observed { Some(version) => version != original, None => true } }
+
+pub fn has_priority(count: Option<usize>) -> (used: bool)
+    ensures used == (count matches Some(n) && n > 0),
+{ match count { Some(n) => n > 0, None => false } }
+
+pub fn selected_aliases<T>(enabled: bool, aliases: Option<T>) -> (out: Option<T>)
+    ensures out == if enabled { aliases } else { None },
+{ if enabled { aliases } else { None } }
+
 pub enum FieldDifference { Equal, Members, Leaf }
 /// Only differing pairs of objects are descended. Arrays, type changes and additions remain atomic.
 pub fn field_difference(equal: bool, both_objects: bool) -> (kind: FieldDifference)
@@ -174,6 +193,7 @@ pub struct Record {
 }
 #[cfg(not(verus_keep_ghost))]
 impl crate::verified_graph::RecordTargets for Record {
+    // verus-boundary 8b8a0b84af257e88cc2db90fd4e43a09c4094e69c414937c26b16ca31639d819 Expose borrowed targets from the standard BTreeSet to register_record_change.
     fn target_rows(&self) -> Vec<&String> {
         self.targets.iter().collect()
     }
@@ -198,10 +218,12 @@ pub struct Change {
     pub fields: Vec<String>,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4beb940bd795e583345b969b95618c586dd1c588d59b15a127a68ed33cdcc7fc Encode JSON Pointer tokens with Rust string replacement.
 pub fn escape(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e6e03ea4cf284fe7ea17d6dffc85b6a560c4c207b012005465722b7cfea0059e Read operation strings or assign a stable index by Serde value equality.
 fn observed_operation<'a>(value: &'a Value, others: &mut Vec<&'a Value>) -> PlanOperation<'a> {
     if let Some(name) = value.as_str() {
         return PlanOperation::Name(name);
@@ -217,6 +239,7 @@ fn observed_operation<'a>(value: &'a Value, others: &mut Vec<&'a Value>) -> Plan
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 772fc7b834b14e0d1f3a090c8ac1dd098adabea68a9cf521c8d010cf252f4a38 Decode plan actions and collect plan_owner_names into the target BTreeSet.
 fn plan_targets(
     test: &str,
     plan: Option<&Value>,
@@ -258,6 +281,7 @@ fn plan_targets(
 }
 /// Argument vectors, plan sequences and launch priorities preserve semantic order.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a2cdc04cf80f9e33189bbbb3a6d87e6222ded84024726ad2dc7425c4b3c00f65 Recode Serde arrays and objects, preserving ordered_array_field sequences.
 fn normalize(v: &Value, key: &str) -> Value {
     match v {
         Value::Array(a) => {
@@ -276,6 +300,7 @@ fn normalize(v: &Value, key: &str) -> Value {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary aba3841a91d6997df13ace9b218ceceac4143f549b4b11025f9f812c34638afa Project identity fields out of JSON declaration rows.
 fn declaration_rows<'a>(rows: &'a Value, field: &str) -> Vec<(&'a Value, Option<&'a str>)> {
     rows.as_array()
         .unwrap()
@@ -285,6 +310,7 @@ fn declaration_rows<'a>(rows: &'a Value, field: &str) -> Vec<(&'a Value, Option<
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ad7ced0d2086659e6f8209e41d1d2ee14be228c70d7d8607b82ce791a6529319 Borrow the string entries of a JSON array.
 fn declared_names(value: &Value) -> Vec<&str> {
     value
         .as_array()
@@ -295,6 +321,7 @@ fn declared_names(value: &Value) -> Vec<&str> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9173396389c107f8db0bf6f8944fc6d502ae72f1ac093c5be14393091b85527f Decode the five registry JSON documents and emit records according to inventory_rule, file_locator, selected_aliases, plan_owner_names and matching_targets.
 pub fn inventory(
     r: &Endpoint,
     nodes: &BTreeMap<String, NodeView>,
@@ -327,12 +354,12 @@ pub fn inventory(
             r.config()["registries"]["workflow"].as_str().unwrap(),
         ),
     ] {
-        let converted = value["schema_version"].as_u64() != Some(r.original_schemas()[scope].1);
+        let converted = converted_schema(
+            value["schema_version"].as_u64(),
+            r.original_schemas()[scope].1,
+        );
         let mut add = |collection: &str, key: &str, pointer: String, entry: &Value, targets| {
-            let origin = match (scope, collection) {
-                ("filemap", "files") => r.file_origins.get(key),
-                _ => None,
-            };
+            let origin = file_locator(scope, collection, r.file_origins.get(key));
             let (source, local_pointer) = origin.map_or((path, pointer.as_str()), |origin| {
                 (origin.path.as_str(), origin.pointer.as_str())
             });
@@ -402,10 +429,10 @@ pub fn inventory(
                                 }
                             }
                         }
-                        if test_aliases {
-                            if let Some(tests) = r.active_test_aliases.get(&target) {
-                                targets.extend(tests.iter().cloned());
-                            }
+                        if let Some(tests) =
+                            selected_aliases(test_aliases, r.active_test_aliases.get(&target))
+                        {
+                            targets.extend(tests.iter().cloned());
                         }
                         add(key, id, format!("/{key}/{index}"), row, targets);
                     }
@@ -503,10 +530,7 @@ pub fn inventory(
                             all_targets(),
                         );
                     }
-                    if v["priority"]
-                        .as_array()
-                        .is_some_and(|priority| !priority.is_empty())
-                    {
+                    if has_priority(v["priority"].as_array().map(Vec::len)) {
                         add(
                             key,
                             "priority",
@@ -635,6 +659,7 @@ pub fn inventory(
     out
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3793fdcf80f56860269ca8a4d6f10da4a61aa15a6c02720a7d4179f29da2231d Traverse Serde object keys and emit JSON Pointer tokens for the field_difference decision.
 pub fn changed_fields(a: Option<&Value>, b: Option<&Value>, prefix: &str, out: &mut Vec<String>) {
     let objects = a
         .and_then(Value::as_object)

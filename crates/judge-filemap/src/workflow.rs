@@ -127,6 +127,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c24cbf27b3c29d6674adaa0b1968132cc91a80e9f7a856d9dc57dbb2e65c968f Decode both workflow registries and serialize requirements selected by admit_rules, migration_applies, stability_paths and integration_required.
 pub fn select(
     a: &Endpoint,
     b: &Endpoint,
@@ -241,6 +242,7 @@ pub fn select(
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3964806061d5572706b24334f489a3f908815a3608c297490e276390d1230d8c Encode requirement_edges with the original endpoint, paths, tests and source pointer.
 fn requirement(
     endpoint: &str,
     registry: &str,
@@ -261,6 +263,7 @@ fn requirement(
     json!({"endpoint":endpoint,"registry":registry,"pointer":pointer,"reason":reason,"trigger_paths":paths,"tests":tests,"edges":edges})
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 121589ce34e0ee159431fed359c8eda9f0855957fcb25322a8113f51ef919c45 Deserialize requirement edges for endpoint_matches rows.
 pub fn edges(selection: &Value, endpoint: &str) -> BTreeSet<Edge> {
     selection["requirements"]
         .as_array()
@@ -272,6 +275,7 @@ pub fn edges(selection: &Value, endpoint: &str) -> BTreeSet<Edge> {
         .collect()
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b36153668e938b5ad2ca47e0d57625ec172e6a5f87d6907ccd5fac839821f240 Format a JSON Pointer from the edge_reference decision.
 pub fn reference(selection: &Value, edge: &Edge, file: Option<String>) -> String {
     let rows = selection["requirements"]
         .as_array()
@@ -290,6 +294,7 @@ pub fn reference(selection: &Value, edge: &Edge, file: Option<String>) -> String
 
 #[cfg(not(verus_keep_ghost))]
 impl RequirementEdges for Value {
+    // verus-boundary 5ee7a338d9d2010215fb1fce69da5ef082d7134f2ee8706e860a98909c449f11 Observe Serde JSON equality on the declared edge array.
     fn contains_edge(&self, edge: &Self) -> bool {
         self["edges"].as_array().unwrap().contains(edge)
     }

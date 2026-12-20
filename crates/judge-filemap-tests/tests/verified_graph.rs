@@ -20,7 +20,46 @@ use vstd::vpanic as panic;
 
 verus! {
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn transport_and_consumer_boundaries() {
+    use policy::{Consumer, Output, command_output, compressed_view, must_forward, terminated};
+    expect(compressed_view(&[31u8,139]));
+    expect(!compressed_view(&[31u8]));
+    expect(!terminated(&[]));
+    expect(terminated(&[123u8,125,10]));
+    let bytes = [65u8,66,67];
+    expect(matches!(command_output(&bytes,2,0,0), Output::Invalid));
+    match command_output(&bytes,2,1,1) {
+        Output::Failure(raw) => { expect(raw.len() == 1); expect(raw[0] == 67); }
+        _ => expect(false),
+    }
+    match command_output(&bytes,2,1,0) {
+        Output::Success(raw) => { expect(raw.len() == 2); expect(raw[1] == 66); }
+        _ => expect(false),
+    }
+    let producer = Consumer {producer:true, complete:true, direct:false, shared:false};
+    let dependent = Consumer {producer:false, complete:true, direct:true, shared:true};
+    let mut rows = [producer,dependent];
+    let complete = rows.as_slice();
+    assert(complete[0].producer);
+    assert forall|i:int| 0 <= i < complete.len() implies (#[trigger] complete[i]).complete
+        && (complete[i].direct ==> complete[i].shared) by {
+        assert(i == 0 || i == 1);
+    }
+    expect(!must_forward(true,complete));
+    expect(must_forward(false,complete));
+    rows[1].shared = false;
+    let broken = rows.as_slice();
+    assert(broken[1].direct && !broken[1].shared);
+    expect(must_forward(true,broken));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn source_and_record_cases() {
+    use policy::{edge_problem, EdgeKind, NodeKind, finding_origin::EdgeProblem};
+    expect(matches!(edge_problem(EdgeKind::Compile,None,None),Some(EdgeProblem::MissingSource)));
+    expect(matches!(edge_problem(EdgeKind::Compile,Some(NodeKind::File),None),Some(EdgeProblem::MissingTarget)));
+    expect(matches!(edge_problem(EdgeKind::Compile,Some(NodeKind::File),Some(NodeKind::Test)),Some(EdgeProblem::InvalidType)));
+    expect(edge_problem(EdgeKind::TestExecution,Some(NodeKind::Input),Some(NodeKind::Test)).is_none());
     expect(policy::source_view(None, true, Some(1u8), Some(2)).is_none());
     expect(matches!(policy::source_view(None, false, Some(1u8), Some(2)),Some(1)));
     expect(matches!(policy::source_view(Some(3u8), false, Some(1), Some(2)),Some(3)));
