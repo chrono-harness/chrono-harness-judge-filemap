@@ -9,6 +9,13 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Accept exactly one complete view within the decoded byte budget.
+pub fn view_fits(length: usize, limit: usize, trailing: usize) -> (ok: bool)
+    ensures ok == (length <= limit && trailing == 0),
+{
+    length <= limit && trailing == 0
+}
+
 pub fn reply_commits_match(expected: [&str; 2], observed: Option<(&str, &str)>) -> (admitted: bool)
     ensures admitted == (match observed {
         Some((base, candidate)) => expected[0]@ == base@ && expected[1]@ == candidate@,
@@ -154,6 +161,28 @@ pub(crate) struct Reply {
     pub position: usize,
 }
 
+/// The runner limits wire bytes. Bound the two expanded endpoint views separately.
+#[cfg(not(verus_keep_ghost))]
+pub fn decode_view(bytes: Vec<u8>, limit: u32) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let (json, trailing) = if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut decoder = flate2::bufread::GzDecoder::new(bytes.as_slice());
+        let mut result = Vec::new();
+        decoder
+            .by_ref()
+            .take(u64::from(limit) + 1)
+            .read_to_end(&mut result)
+            .map_err(|e| format!("E_PROTOCOL: invalid impact view gzip: {e}"))?;
+        (result, decoder.into_inner().len())
+    } else {
+        (bytes, 0)
+    };
+    if !view_fits(json.len(), limit as usize, trailing) {
+        return Err("E_PROTOCOL: oversized impact view or trailing gzip data".into());
+    }
+    Ok(json)
+}
+
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn read(
     root: &Path,
@@ -171,7 +200,7 @@ pub(crate) fn read(
     let query =
         serde_json::to_vec(&serde_json::json!({"operation":operation,"originals":originals}))
             .map_err(|e| e.to_string())?;
-    let (position, env) = {
+    let (position, mut env) = {
         let facts = reader.observation()?;
         let position = facts["processes"].as_array().map_or(0, Vec::len);
         let inherited = (scheduling && reader.bound).then(|| &facts["environment"]["inherited"]);
@@ -184,7 +213,9 @@ pub(crate) fn read(
         )
     };
     let program = Program::resolve(root, "chrono-judge-registration", search_path)?;
+    env.insert("CHRONO_IMPACT_VIEWS_GZIP".into(), "1".into());
     let output = program.run(root, "impact-views-v1", &env, &limits, &query)?;
+    let output = decode_view(output, 256 * 1024 * 1024)?;
     let mut value: Value = crate::strict_json::parse(&output)?;
     let observed = value["commits"]
         .as_array()

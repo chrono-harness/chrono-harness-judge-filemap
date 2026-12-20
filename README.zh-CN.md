@@ -26,6 +26,8 @@
 
 ## 调度与收集
 
+FILEMAP 仅对登记命令 `impact-views-v1` 设置 `CHRONO_IMPACT_VIEWS_GZIP=1`。runner 对传输字节执行原有命令限额。FILEMAP 接受普通 JSON 或单个完整的 gzip 成员，解码后的 JSON 上限为 256 MiB。损坏的数据、额外成员和尾随字节在端点身份核对前即被拒绝。大仓库需要配套支持该选项的登记判官。Git facts 限额保持不变。
+
 跨平台汇总使用 `chrono-judge-filemap native-impact-v1` 重算原单元的完整影响。调用者传入当前集合的 `request`、原单元的 `native_request_id` 和 Registration 已验证的 `registration` 投影。投影包含 `request_id`、按基线与候选排列的 `commits` 和带原生环境的 `impact_views`。程序在当前检出核对固定树与完整 DELTA，使用该投影运行既有分类和影响计算，向 stdout 返回 `impact`、`findings`、`git_facts`。调用者核对 findings 和原单元的完整 impact。参数或输入错误以状态 2 退出。
 
 完整 CI 调度调用 `endpoint-tests` 时可传 `"scheduling":true`。FILEMAP 按调度规则解释两个端点，并额外返回 `reached`、`changed_paths` 与自己的 `git_facts`。`collection-tests-v1` 在宿主根目录接收 `request` 和可选的 `migration`。前者是绑定当前检出与 collect 范围的请求，后者包含登记要求的 `units` 和原始 `originals` 清单。收集时验证有效输入，返回 `tests`、`retired_tests`、`findings`、`reached` 与 `git_facts`。调用方须处理 error 级 findings。两种查询均从 stdin 读取 JSON，成功退出 0，失败退出 2 并向 stderr 写原因。
