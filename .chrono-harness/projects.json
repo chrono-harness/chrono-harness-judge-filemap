@@ -56,6 +56,14 @@
       "root": "crates/judge-filemap-tests",
       "tests_for": "judge-filemap",
       "actions": {
+        "contracts": {
+          "operation": "validate.filemap-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
+        },
         "verify_graph": {
           "operation": "verify.filemap-graph-tests",
           "tool": "verus",

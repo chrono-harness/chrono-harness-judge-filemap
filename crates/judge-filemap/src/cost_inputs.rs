@@ -11,6 +11,14 @@ pub trait PriorImpact: Sized {
         ensures result == self.comparison(expected);
 }
 
+pub fn bound_cost_input<R: PriorImpact>(rows: &[R], expected: &R, delta_matches: bool) -> (accepted: bool)
+    ensures accepted == (delta_matches
+        && (exists|i: int| 0 <= i < rows.len() && (#[trigger] rows@[i].comparison(expected)) == Some(true))
+        && (forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows@[i].comparison(expected)) != Some(false))),
+{
+    delta_matches && prior_impacts_match(rows, expected)
+}
+
 /// At least one producer must supply the expected impact. Any conflicting producer rejects it.
 pub fn prior_impacts_match<R: PriorImpact>(rows: &[R], expected: &R) -> (accepted: bool)
     ensures accepted == (
@@ -47,6 +55,7 @@ mod native {
     use serde_json::{Value, json};
     use std::io::Read;
 
+    // verus-boundary bcafa9bb2d66ae41d4181f3df8e1b27afe47821a3a7ff19f3c04fd077c7a68b0 Deserialize and encode the cost query and its original request identifier.
     pub fn prepare(input: impl Read) -> Result<Value, String> {
         let envelope: Value = serde_json::from_reader(input).map_err(|e| e.to_string())?;
         let req = Request::new(envelope["request"].clone())?;
@@ -54,6 +63,7 @@ mod native {
         let result = prepare_request(&req, &envelope["protocol"], &mut outputs);
         Ok(json!({"request_id":req.request_id,"outputs":outputs,"result":result}))
     }
+    // verus-boundary ebdc8d2d84242be3dcebbf12e9a61608f05bfc7233bfcbbd0471a49c7c9f97b9 Read the Registration process reply, preserve Git facts and serialize the bound_cost_input projection.
     fn prepare_request(
         req: &Request,
         protocol: &Value,
@@ -96,9 +106,11 @@ mod native {
         let prior = req.raw["prior_results"]
             .as_array()
             .ok_or("missing prior results")?;
-        if !super::prior_impacts_match(prior, &req.raw["impact"])
-            || crate::verified_graph::admit_delta(&req.delta, &parsed.delta).is_err()
-        {
+        if !super::bound_cost_input(
+            prior,
+            &req.raw["impact"],
+            crate::verified_graph::admit_delta(&req.delta, &parsed.delta).is_ok(),
+        ) {
             return Err("E_IMPACT: missing or conflicting bound FILEMAP output".into());
         }
         let impact = crate::summarize(parsed);
@@ -111,6 +123,7 @@ mod native {
     }
 
     impl super::PriorImpact for Value {
+        // verus-boundary 8dd569ed71cd92e2f1c0ac6673e1fb7985104dbca7447b81c11667ddd9dad65e Observe optional impact equality in Serde JSON.
         fn compare_impact(&self, expected: &Self) -> Option<bool> {
             self["outputs"]
                 .get("impact")

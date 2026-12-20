@@ -19,6 +19,93 @@ use vstd::string::StringSliceAdditionalSpecFns;
 use vstd::vpanic as panic;
 
 verus! {
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn compact_index_limits_and_restore_errors() {
+    use policy::target_policy::*;
+    expect(!try_index(false, BOUND));
+    expect(!try_index(true, 1048575));
+    expect(try_index(true, 1048576));
+    expect(try_index(true, BOUND));
+    expect(!try_index(true, add_cost(BOUND, 1)));
+    expect(!use_index(1000, 10, 276));
+    expect(use_index(BOUND, 10, 277));
+    expect(!use_index(BOUND + 1, 10, 277));
+    expect(!use_index(0, usize::MAX, 277));
+    expect(!ordered_slots(&[]));
+    expect(ordered_slots(&[0usize, 3, 5]));
+    expect(!ordered_slots(&[0usize, 3, 3]));
+    expect(!ordered_slots(&[2usize, 1]));
+    expect(matches!(charge(5, 5, 0, 1), Ok(0)));
+    match charge(4, 5, 1, 1) {
+        Err(e) => expect(e == "expanded targets exceed bound"),
+        Ok(_) => expect(false),
+    }
+    match charge(5, 5, 1, 1) {
+        Err(e) => expect(e == "missing target slot"),
+        Ok(_) => expect(false),
+    }
+    expect(complete_index(BOUND, 0));
+    expect(!complete_index(BOUND, 1));
+    expect(!canonical_index(0, true));
+    expect(!canonical_index(1, false));
+    expect(canonical_index(1, true));
+    proof { reveal_with_fuel(json_cost, 6); }
+    expect(target_cost(&[0u8, 10, 34, 92, 127]) == 16);
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn transport_and_consumer_boundaries() {
+    use policy::{Consumer, Output, command_output, compressed_view, must_forward, terminated};
+    expect(compressed_view(&[31u8,139]));
+    expect(!compressed_view(&[31u8]));
+    expect(!terminated(&[]));
+    expect(terminated(&[123u8,125,10]));
+    let bytes = [65u8,66,67];
+    expect(matches!(command_output(&bytes,2,0,0), Output::Invalid));
+    match command_output(&bytes,2,1,1) {
+        Output::Failure(raw) => { expect(raw.len() == 1); expect(raw[0] == 67); }
+        _ => expect(false),
+    }
+    match command_output(&bytes,2,1,0) {
+        Output::Success(raw) => { expect(raw.len() == 2); expect(raw[1] == 66); }
+        _ => expect(false),
+    }
+    let producer = Consumer {producer:true, complete:true, direct:false, shared:false};
+    let dependent = Consumer {producer:false, complete:true, direct:true, shared:true};
+    let mut rows = [producer,dependent];
+    let complete = rows.as_slice();
+    assert(complete[0].producer);
+    assert forall|i:int| 0 <= i < complete.len() implies (#[trigger] complete[i]).complete
+        && (complete[i].direct ==> complete[i].shared) by {
+        assert(i == 0 || i == 1);
+    }
+    expect(!must_forward(true,complete));
+    expect(must_forward(false,complete));
+    rows[1].shared = false;
+    let broken = rows.as_slice();
+    assert(broken[1].direct && !broken[1].shared);
+    expect(must_forward(true,broken));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn source_and_record_cases() {
+    use policy::{edge_problem, EdgeKind, NodeKind, finding_origin::EdgeProblem};
+    expect(matches!(edge_problem(EdgeKind::Compile,None,None),Some(EdgeProblem::MissingSource)));
+    expect(matches!(edge_problem(EdgeKind::Compile,Some(NodeKind::File),None),Some(EdgeProblem::MissingTarget)));
+    expect(matches!(edge_problem(EdgeKind::Compile,Some(NodeKind::File),Some(NodeKind::Test)),Some(EdgeProblem::InvalidType)));
+    expect(edge_problem(EdgeKind::TestExecution,Some(NodeKind::Input),Some(NodeKind::Test)).is_none());
+    expect(policy::source_view(None, true, Some(1u8), Some(2)).is_none());
+    expect(matches!(policy::source_view(None, false, Some(1u8), Some(2)),Some(1)));
+    expect(matches!(policy::source_view(Some(3u8), false, Some(1), Some(2)),Some(3)));
+    expect(matches!(policy::source_view(None, false, None, Some(2u8)),Some(2)));
+    expect(policy::keep_record(true,false,false));
+    expect(policy::keep_record(false,true,false));
+    expect(policy::keep_record(false,false,true));
+    expect(!policy::keep_record(false,false,false));
+    expect(!policy::candidate_test(Some(policy::NodeKind::Project)));
+    expect(policy::candidate_test(Some(policy::NodeKind::Test)));
+}
+
 proof fn plan_fixture_owners(actions: Seq<policy::PlanAction>, ops: Seq<policy::PlanOperation>)
     requires actions.len() == 5, ops.len() == 3,
         actions[0].role == policy::EndpointRole::Script, actions[2].role == policy::EndpointRole::Project,
@@ -2236,16 +2323,19 @@ fn typed_union_preserves_empty_and_single_endpoint_boundaries() {
     assert(policy::union_edge_keys(out@).to_set().contains(out@[0].edge.key()));
     assert(out[0].edge.key() == item.key());
     assert(out[0].origin == policy::Origin::Base);
+    expect(policy::changed_edge(&out[0]).is_some());
     let out = policy::union(&empty, &candidate);
     assert(out.len() == 1);
     assert(policy::union_edge_keys(out@).to_set().contains(out@[0].edge.key()));
     assert(out[0].edge.key() == item.key());
     assert(out[0].origin == policy::Origin::Candidate);
+    expect(policy::changed_edge(&out[0]).is_some());
     let out = policy::union(&base, &candidate);
     assert(out.len() == 1);
     assert(policy::union_edge_keys(out@).to_set().contains(out@[0].edge.key()));
     assert(out[0].edge.key() == item.key());
     assert(out[0].origin == policy::Origin::Both);
+    expect(policy::changed_edge(&out[0]).is_none());
     let cloned = out[0].clone();
     assert(cloned.edge.key() == item.key() && cloned.origin == policy::Origin::Both);
 }

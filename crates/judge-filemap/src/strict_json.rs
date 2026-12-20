@@ -22,6 +22,7 @@ pub fn diagnostic(original: &str, duplicate: Option<(&str, &str)>) -> (out: Stri
 }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 16f5ad7616d7827e931b8ae6bd7f248b44d52f3db9fd492f6d65c4630221c0b4 Use Serde and litrs to decode JSON and pass duplicate keys and locations to diagnostic.
 pub(crate) fn parse(bytes: &[u8]) -> Result<serde_json::Value, String> {
     let value: serde_yaml_ng::Value =
         serde_json::from_slice(bytes).map_err(|error: serde_json::Error| {

@@ -4,7 +4,62 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use super::{Edge, EdgeKind};
+
 verus! {
+/// Emit one test-execution edge for every pair, in path-major order.
+pub fn requirement_edges(paths: &[String], tests: &[String]) -> (edges: Vec<Edge>)
+    ensures edges.len() == paths.len() * tests.len(),
+        forall|i:int,j:int| 0 <= i < paths.len() && 0 <= j < tests.len() ==> {
+            let edge = #[trigger] edges@[i * tests.len() + j];
+            &&& edge.from@ == paths[i]@
+            &&& edge.to@ == tests[j]@
+            &&& edge.kind == EdgeKind::TestExecution
+        },
+{
+    let mut out = Vec::<Edge>::new();
+    for i in 0..paths.len()
+        invariant
+            out.len() == i * tests.len(),
+            forall|x:int,y:int| 0 <= x < i && 0 <= y < tests.len() ==> {
+                let edge = #[trigger] out@[x * tests.len() + y];
+                &&& edge.from@ == paths[x]@
+                &&& edge.to@ == tests[y]@
+                &&& edge.kind == EdgeKind::TestExecution
+            },
+    {
+        for j in 0..tests.len()
+            invariant i < paths.len(), out.len() == i * tests.len() + j,
+                forall|x:int,y:int| 0 <= x <= i && 0 <= y < tests.len() && (x < i || y < j) ==> {
+                    let edge = #[trigger] out@[x * tests.len() + y];
+                    &&& edge.from@ == paths[x]@
+                    &&& edge.to@ == tests[y]@
+                    &&& edge.kind == EdgeKind::TestExecution
+                },
+        {
+            out.push(Edge { from: paths[i].clone(), kind: EdgeKind::TestExecution, to: tests[j].clone() });
+            assert forall|x:int,y:int| 0 <= x <= i && 0 <= y < tests.len() && (x < i || y <= j) implies {
+                let edge = #[trigger] out@[x * tests.len() + y];
+                &&& edge.from@ == paths[x]@
+                &&& edge.to@ == tests[y]@
+                &&& edge.kind == EdgeKind::TestExecution
+            } by {
+                if x < i {
+                    assert(x * tests.len() + y < i * tests.len()) by (nonlinear_arith)
+                        requires x < i, 0 <= y < tests.len();
+                }
+            }
+        }
+        assert(i * tests.len() + tests.len() == (i+1) * tests.len()) by (nonlinear_arith);
+    }
+    out
+}
+
+pub fn endpoint_matches(actual: Option<&str>, expected: &str) -> (same: bool)
+    ensures same == (actual matches Some(s) && s@ == expected@),
+{ match actual { Some(s) => s == expected, None => false } }
+
 pub enum EdgeReference<T> {
     File(T),
     Workflow(usize),
@@ -72,6 +127,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c24cbf27b3c29d6674adaa0b1968132cc91a80e9f7a856d9dc57dbb2e65c968f Decode both workflow registries and serialize requirements selected by admit_rules, migration_applies, stability_paths and integration_required.
 pub fn select(
     a: &Endpoint,
     b: &Endpoint,
@@ -186,6 +242,7 @@ pub fn select(
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3964806061d5572706b24334f489a3f908815a3608c297490e276390d1230d8c Encode requirement_edges with the original endpoint, paths, tests and source pointer.
 fn requirement(
     endpoint: &str,
     registry: &str,
@@ -200,30 +257,25 @@ fn requirement(
         .iter()
         .map(|t| format!("test:{}", t.as_str().unwrap()))
         .collect();
-    let edges: Vec<_> = paths
-        .iter()
-        .flat_map(|p| {
-            tests.iter().map(move |t| Edge {
-                from: format!("file:{p}"),
-                kind: EdgeKind::TestExecution,
-                to: t.clone(),
-            })
-        })
-        .collect();
+    let sources: Vec<_> = paths.iter().map(|p| format!("file:{p}")).collect();
+    let tests: Vec<_> = tests.into_iter().collect();
+    let edges = requirement_edges(&sources, &tests);
     json!({"endpoint":endpoint,"registry":registry,"pointer":pointer,"reason":reason,"trigger_paths":paths,"tests":tests,"edges":edges})
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 121589ce34e0ee159431fed359c8eda9f0855957fcb25322a8113f51ef919c45 Deserialize requirement edges for endpoint_matches rows.
 pub fn edges(selection: &Value, endpoint: &str) -> BTreeSet<Edge> {
     selection["requirements"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|r| r["endpoint"] == endpoint)
+        .filter(|r| endpoint_matches(r["endpoint"].as_str(), endpoint))
         .flat_map(|r| r["edges"].as_array().unwrap())
         .map(|e| serde_json::from_value(e.clone()).unwrap())
         .collect()
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b36153668e938b5ad2ca47e0d57625ec172e6a5f87d6907ccd5fac839821f240 Format a JSON Pointer from the edge_reference decision.
 pub fn reference(selection: &Value, edge: &Edge, file: Option<String>) -> String {
     let rows = selection["requirements"]
         .as_array()
@@ -242,6 +294,7 @@ pub fn reference(selection: &Value, edge: &Edge, file: Option<String>) -> String
 
 #[cfg(not(verus_keep_ghost))]
 impl RequirementEdges for Value {
+    // verus-boundary 5ee7a338d9d2010215fb1fce69da5ef082d7134f2ee8706e860a98909c449f11 Observe Serde JSON equality on the declared edge array.
     fn contains_edge(&self, edge: &Self) -> bool {
         self["edges"].as_array().unwrap().contains(edge)
     }

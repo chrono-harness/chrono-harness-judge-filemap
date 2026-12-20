@@ -9,6 +9,25 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Only a physical FILEMAP file row may carry a fragment locator.
+pub fn file_locator<T>(scope: &str, collection: &str, locator: Option<T>) -> (out: Option<T>)
+    ensures out == if scope@ == "filemap"@ && collection@ == "files"@ { locator } else { None },
+{
+    if equal_text(scope, "filemap") && equal_text(collection, "files") { locator } else { None }
+}
+
+pub fn converted_schema(observed: Option<u64>, original: u64) -> (converted: bool)
+    ensures converted == (observed != Some(original)),
+{ match observed { Some(version) => version != original, None => true } }
+
+pub fn has_priority(count: Option<usize>) -> (used: bool)
+    ensures used == (count matches Some(n) && n > 0),
+{ match count { Some(n) => n > 0, None => false } }
+
+pub fn selected_aliases<T>(enabled: bool, aliases: Option<T>) -> (out: Option<T>)
+    ensures out == if enabled { aliases } else { None },
+{ if enabled { aliases } else { None } }
+
 pub enum FieldDifference { Equal, Members, Leaf }
 /// Only differing pairs of objects are descended. Arrays, type changes and additions remain atomic.
 pub fn field_difference(equal: bool, both_objects: bool) -> (kind: FieldDifference)
@@ -174,6 +193,7 @@ pub struct Record {
 }
 #[cfg(not(verus_keep_ghost))]
 impl crate::verified_graph::RecordTargets for Record {
+    // verus-boundary 8b8a0b84af257e88cc2db90fd4e43a09c4094e69c414937c26b16ca31639d819 Expose borrowed targets from the standard BTreeSet to register_record_change.
     fn target_rows(&self) -> Vec<&String> {
         self.targets.iter().collect()
     }
@@ -191,6 +211,99 @@ pub struct RecordPair {
     pub base: Option<Record>,
     pub candidate: Option<Record>,
 }
+pub mod target_policy {
+    #[cfg(not(verus_keep_ghost))]
+    use vstd::prelude::verus;
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::*;
+
+    verus! {
+    pub const BOUND: usize = 64 * 1024 * 1024;
+
+    pub open spec fn byte_cost(b: u8) -> int {
+        if b == 34 || b == 92 || b == 8 || b == 9 || b == 10 || b == 12 || b == 13 { 2 }
+        else if b < 32 { 6 } else { 1 }
+    }
+
+    pub open spec fn json_cost(bytes: Seq<u8>, end: int) -> int
+        decreases end,
+    {
+        if end <= 0 { 3 } else { json_cost(bytes, end - 1) + byte_cost(bytes[end - 1]) }
+    }
+
+    /// One byte beyond the wire limit represents every ineligible larger size.
+    pub fn add_cost(a: usize, b: usize) -> (out: usize)
+        ensures out == if a + b > BOUND { BOUND + 1 } else { a + b },
+    {
+        if a > BOUND || b > BOUND - a { BOUND + 1 } else { a + b }
+    }
+
+    pub fn target_cost(bytes: &[u8]) -> (cost: usize)
+        ensures cost == if json_cost(bytes@, bytes.len() as int) > BOUND { BOUND + 1 }
+            else { json_cost(bytes@, bytes.len() as int) },
+    {
+        let mut cost: usize = 3;
+        for i in 0..bytes.len()
+            invariant cost == if json_cost(bytes@, i as int) > BOUND { BOUND + 1 }
+                else { json_cost(bytes@, i as int) },
+        {
+            let b = bytes[i];
+            let n: usize = if matches!(b, 34 | 92 | 10 | 13 | 9 | 8 | 12) { 2 }
+                else if b < 32 { 6 } else { 1 };
+            assert(n == byte_cost(bytes[i as int]));
+            cost = add_cost(cost, n);
+        }
+        cost
+    }
+
+    pub fn try_index(scoped: bool, bytes: usize) -> (yes: bool)
+        ensures yes == (scoped && 1048576 <= bytes <= BOUND),
+    { scoped && bytes >= 1024 * 1024 && bytes <= BOUND }
+
+    pub fn use_index(raw: usize, packed: usize, inline: usize) -> (yes: bool)
+        ensures yes == (raw <= BOUND && 2 * packed + 256 < inline),
+    { raw <= BOUND && inline > 256 && packed <= (inline - 257) / 2 }
+
+    pub fn ordered_slots(ids: &[usize]) -> (yes: bool)
+        ensures yes == (ids.len() > 0 && forall|i:int| 1 <= i < ids.len()
+            ==> ids@[i-1] < #[trigger] ids@[i]),
+    {
+        if ids.len() == 0 { return false; }
+        for i in 1..ids.len()
+            invariant ids.len() > 0, forall|j:int| 1 <= j < i
+                ==> ids@[j-1] < #[trigger] ids@[j],
+        {
+            if ids[i-1] >= ids[i] {
+                assert(ids@[i as int - 1] >= ids@[i as int]);
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn charge(remaining: usize, cost: usize, slot: usize, count: usize)
+        -> (out: Result<usize, &'static str>)
+        ensures match out {
+            Ok(left) => cost <= remaining && slot < count && left + cost == remaining,
+            Err(e) => (cost > remaining && e@ == "expanded targets exceed bound"@)
+                || (cost <= remaining && slot >= count && e@ == "missing target slot"@),
+        },
+    {
+        if cost > remaining { Err("expanded targets exceed bound") }
+        else if slot >= count { Err("missing target slot") }
+        else { Ok(remaining - cost) }
+    }
+
+    pub fn complete_index(size: usize, trailing: usize) -> (valid: bool)
+        ensures valid == (size <= BOUND && trailing == 0),
+    { size <= BOUND && trailing == 0 }
+
+    pub fn canonical_index(count: usize, same_encoding: bool) -> (valid: bool)
+        ensures valid == (count > 0 && same_encoding),
+    { count != 0 && same_encoding }
+    }
+}
+
 #[cfg(not(verus_keep_ghost))]
 pub use target_index::{decode_records, wire_impact};
 
@@ -203,7 +316,7 @@ mod target_index {
     use std::io::Read;
 
     type Rows = BTreeMap<String, RecordPair>;
-    const BOUND: usize = 64 * 1024 * 1024;
+    use super::target_policy::*;
 
     #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -213,6 +326,7 @@ mod target_index {
         records_sha256: String,
     }
 
+    // verus-boundary 8739579963e74c4aea17a3bc307f62305e4161150ca08a6f4e484f8e98b3e5fe Serialize ordered records through Serde into the SHA-256 writer.
     fn digest(rows: &Rows) -> Result<String, String> {
         let mut hash = digest_io::IoWrapper(Sha256::new());
         serde_json::to_writer(&mut hash, rows).map_err(|e| e.to_string())?;
@@ -220,32 +334,22 @@ mod target_index {
     }
 
     // Slots follow record ID order, base then candidate, skipping absent endpoints.
+    // verus-boundary f8cb722aae026e0aff4947edf9c9a1a04634a3c39b0ba5efa181d46812aea6c5 Borrow target sets in BTreeMap order through the standard base and candidate iterators.
     fn slots(rows: &mut Rows) -> impl Iterator<Item = &mut BTreeSet<String>> {
         rows.values_mut()
             .flat_map(|pair| pair.base.iter_mut().chain(&mut pair.candidate))
             .map(|record| &mut record.targets)
     }
 
-    fn target_cost(target: &str) -> usize {
-        // Include the quotes, the separator and JSON escape expansion.
-        3 + target
-            .bytes()
-            .map(|b| match b {
-                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
-                0..32 => 6,
-                _ => 1,
-            })
-            .sum::<usize>()
-    }
-
     /// Keep small or unscoped results in their public form. Only the judge wire
     /// shares repeated targets. Ordinary Impact serialization expands all rows.
+    // verus-boundary e0c89e9f425e894a44730ea9115ec3a5bbfcda9fc5161442d4cda581f1f318fe Encode Serde rows and gzip bytes according to target_cost, add_cost, try_index and use_index.
     pub fn wire_impact(mut impact: Impact) -> Result<Value, String> {
         let bytes: usize = slots(&mut impact.records)
             .flat_map(|set| set.iter())
-            .map(|target| target_cost(target))
-            .sum();
-        if impact.inventory_sha256.is_none() || !(1024 * 1024..=BOUND).contains(&bytes) {
+            .map(|target| target_cost(target.as_bytes()))
+            .fold(0, add_cost);
+        if !try_index(impact.inventory_sha256.is_some(), bytes) {
             return serde_json::to_value(impact).map_err(|e| e.to_string());
         }
         let mut rows = std::mem::take(&mut impact.records);
@@ -261,7 +365,7 @@ mod target_index {
         std::io::Write::write_all(&mut encoder, &raw).map_err(|e| e.to_string())?;
         let packed = encoder.finish().map_err(|e| e.to_string())?;
         let mut out = serde_json::to_value(impact).map_err(|e| e.to_string())?;
-        out["records"] = if raw.len() > BOUND || packed.len() * 2 + 256 >= bytes {
+        out["records"] = if !use_index(raw.len(), packed.len(), bytes) {
             restore(rows, index)
                 .and_then(|rows| serde_json::to_value(rows).map_err(|e| e.to_string()))?
         } else {
@@ -274,6 +378,7 @@ mod target_index {
         Ok(out)
     }
 
+    // verus-boundary 6f171eeea384908ef289a11b5f2520e9732d28b35ac8b0c49e782ee98bc99018 Read empty BTreeSet slots and insert decoded strings using ordered_slots and charge.
     fn restore(mut rows: Rows, index: BTreeMap<String, Vec<usize>>) -> Result<Rows, String> {
         let mut sets: Vec<_> = slots(&mut rows).collect();
         if sets.iter().any(|s| !s.is_empty()) {
@@ -281,24 +386,21 @@ mod target_index {
         }
         let mut remaining = BOUND;
         for (target, ids) in index {
-            if ids.is_empty() || ids.windows(2).any(|w| w[0] >= w[1]) {
+            if !ordered_slots(&ids) {
                 return Err("invalid target slots".into());
             }
-            let cost = target_cost(&target);
+            let cost = target_cost(target.as_bytes());
             for id in ids {
-                remaining = remaining
-                    .checked_sub(cost)
-                    .ok_or("expanded targets exceed bound")?;
-                sets.get_mut(id)
-                    .ok_or("missing target slot")?
-                    .insert(target.clone());
+                remaining = charge(remaining, cost, id, sets.len())?;
+                sets[id].insert(target.clone());
             }
         }
         Ok(rows)
     }
 
+    // verus-boundary 39ec78932607251d37b404482bcb6d15d802c48643445da93302f7cc47a6a05a Decode hex, gzip and Serde bytes, checking complete_index, canonical_index and equal_text on the record digest.
     fn expand(packed: Indexed) -> Result<Rows, String> {
-        if packed.target_index_v1.len() > BOUND {
+        if !complete_index(packed.target_index_v1.len(), 0) {
             return Err("oversized target index".into());
         }
         let bytes = hex::decode(packed.target_index_v1).map_err(|e| e.to_string())?;
@@ -309,21 +411,25 @@ mod target_index {
             .take(BOUND as u64 + 1)
             .read_to_end(&mut raw)
             .map_err(|e| e.to_string())?;
-        if raw.len() > BOUND || !decoder.into_inner().is_empty() {
+        if !complete_index(raw.len(), decoder.into_inner().len()) {
             return Err("oversized target index or trailing gzip data".into());
         }
         let index: BTreeMap<String, Vec<usize>> =
             serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-        if index.is_empty() || serde_json::to_vec(&index).map_err(|e| e.to_string())? != raw {
+        if !canonical_index(
+            index.len(),
+            serde_json::to_vec(&index).map_err(|e| e.to_string())? == raw,
+        ) {
             return Err("noncanonical target index".into());
         }
         let rows = restore(packed.rows, index)?;
-        if digest(&rows)? != packed.records_sha256 {
+        if !equal_text(&digest(&rows)?, &packed.records_sha256) {
             return Err("indexed record digest mismatch".into());
         }
         Ok(rows)
     }
 
+    // verus-boundary 0c40b119a9c7806ca7f4dfb55e90139924e2d148c7f3cfbf47aa5dec76411cb1 Dispatch Serde deserialization by the JSON type of target_index_v1.
     pub fn decode_records<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Rows, D::Error> {
         use serde::de::Error;
         let value = Value::deserialize(d)?;
@@ -342,10 +448,12 @@ pub struct Change {
     pub fields: Vec<String>,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4beb940bd795e583345b969b95618c586dd1c588d59b15a127a68ed33cdcc7fc Encode JSON Pointer tokens with Rust string replacement.
 pub fn escape(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e6e03ea4cf284fe7ea17d6dffc85b6a560c4c207b012005465722b7cfea0059e Read operation strings or assign a stable index by Serde value equality.
 fn observed_operation<'a>(value: &'a Value, others: &mut Vec<&'a Value>) -> PlanOperation<'a> {
     if let Some(name) = value.as_str() {
         return PlanOperation::Name(name);
@@ -361,6 +469,7 @@ fn observed_operation<'a>(value: &'a Value, others: &mut Vec<&'a Value>) -> Plan
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 772fc7b834b14e0d1f3a090c8ac1dd098adabea68a9cf521c8d010cf252f4a38 Decode plan actions and collect plan_owner_names into the target BTreeSet.
 fn plan_targets(
     test: &str,
     plan: Option<&Value>,
@@ -402,6 +511,7 @@ fn plan_targets(
 }
 /// Argument vectors, plan sequences and launch priorities preserve semantic order.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a2cdc04cf80f9e33189bbbb3a6d87e6222ded84024726ad2dc7425c4b3c00f65 Recode Serde arrays and objects, preserving ordered_array_field sequences.
 fn normalize(v: &Value, key: &str) -> Value {
     match v {
         Value::Array(a) => {
@@ -420,6 +530,7 @@ fn normalize(v: &Value, key: &str) -> Value {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary aba3841a91d6997df13ace9b218ceceac4143f549b4b11025f9f812c34638afa Project identity fields out of JSON declaration rows.
 fn declaration_rows<'a>(rows: &'a Value, field: &str) -> Vec<(&'a Value, Option<&'a str>)> {
     rows.as_array()
         .unwrap()
@@ -429,6 +540,7 @@ fn declaration_rows<'a>(rows: &'a Value, field: &str) -> Vec<(&'a Value, Option<
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ad7ced0d2086659e6f8209e41d1d2ee14be228c70d7d8607b82ce791a6529319 Borrow the string entries of a JSON array.
 fn declared_names(value: &Value) -> Vec<&str> {
     value
         .as_array()
@@ -439,6 +551,7 @@ fn declared_names(value: &Value) -> Vec<&str> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary feab4ddfa70acf9d368eea975253f08be9439d52886474c1aa0ac544fc32b894 Decode the five registry JSON documents and emit records according to inventory_rule, file_locator, selected_aliases, plan_owner_names, matching_targets and plan_has_claim.
 pub fn inventory(
     r: &Endpoint,
     nodes: &BTreeMap<String, NodeView>,
@@ -471,12 +584,12 @@ pub fn inventory(
             r.config()["registries"]["workflow"].as_str().unwrap(),
         ),
     ] {
-        let converted = value["schema_version"].as_u64() != Some(r.original_schemas()[scope].1);
+        let converted = converted_schema(
+            value["schema_version"].as_u64(),
+            r.original_schemas()[scope].1,
+        );
         let mut add = |collection: &str, key: &str, pointer: String, entry: &Value, targets| {
-            let origin = match (scope, collection) {
-                ("filemap", "files") => r.file_origins.get(key),
-                _ => None,
-            };
+            let origin = file_locator(scope, collection, r.file_origins.get(key));
             let (source, local_pointer) = origin.map_or((path, pointer.as_str()), |origin| {
                 (origin.path.as_str(), origin.pointer.as_str())
             });
@@ -507,6 +620,18 @@ pub fn inventory(
                     test_aliases,
                     artifact_owners,
                 } => {
+                    let outputs: Vec<_> = r
+                        .filemap()
+                        .get("execution_scheduling")
+                        .filter(|_| artifact_owners)
+                        .into_iter()
+                        .flat_map(|policy| policy["claims"].as_object().unwrap())
+                        .flat_map(|(op, claim)| {
+                            declared_names(&claim["outputs"])
+                                .into_iter()
+                                .map(move |path| (op.as_str(), Some(path)))
+                        })
+                        .collect();
                     for (index, row) in v.as_array().unwrap().iter().enumerate() {
                         let id = row[identity].as_str().unwrap();
                         let target = match target_kind {
@@ -525,31 +650,24 @@ pub fn inventory(
                                     targets.insert(node);
                                 }
                             }
-                            if let Some(policy) = r.filemap().get("execution_scheduling") {
-                                for (operation, claims) in policy["claims"].as_object().unwrap() {
-                                    if declares_name(&declared_names(&claims["outputs"]), id) {
-                                        for (test, plan) in
-                                            r.filemap()["execution_plans"].as_object().unwrap()
-                                        {
-                                            if declares_name(
-                                                &declared_names(&plan["operations"]),
-                                                operation,
-                                            ) {
-                                                targets.extend(plan_targets(
-                                                    test,
-                                                    Some(plan),
-                                                    nodes,
-                                                ));
-                                            }
-                                        }
+                            let affected = matching_targets(&outputs, id);
+                            if !affected.is_empty() {
+                                for (test, plan) in
+                                    r.filemap()["execution_plans"].as_object().unwrap()
+                                {
+                                    if plan_has_claim(
+                                        &declared_names(&plan["operations"]),
+                                        &affected,
+                                    ) {
+                                        targets.extend(plan_targets(test, Some(plan), nodes));
                                     }
                                 }
                             }
                         }
-                        if test_aliases {
-                            if let Some(tests) = r.active_test_aliases.get(&target) {
-                                targets.extend(tests.iter().cloned());
-                            }
+                        if let Some(tests) =
+                            selected_aliases(test_aliases, r.active_test_aliases.get(&target))
+                        {
+                            targets.extend(tests.iter().cloned());
                         }
                         add(key, id, format!("/{key}/{index}"), row, targets);
                     }
@@ -647,10 +765,7 @@ pub fn inventory(
                             all_targets(),
                         );
                     }
-                    if v["priority"]
-                        .as_array()
-                        .is_some_and(|priority| !priority.is_empty())
-                    {
+                    if has_priority(v["priority"].as_array().map(Vec::len)) {
                         add(
                             key,
                             "priority",
@@ -779,6 +894,7 @@ pub fn inventory(
     out
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3793fdcf80f56860269ca8a4d6f10da4a61aa15a6c02720a7d4179f29da2231d Traverse Serde object keys and emit JSON Pointer tokens for the field_difference decision.
 pub fn changed_fields(a: Option<&Value>, b: Option<&Value>, prefix: &str, out: &mut Vec<String>) {
     let objects = a
         .and_then(Value::as_object)

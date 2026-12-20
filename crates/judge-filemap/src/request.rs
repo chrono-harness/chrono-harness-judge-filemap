@@ -131,6 +131,7 @@ pub(crate) struct Request {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Request {
+    // verus-boundary 50846b2390011805f9b914781ab8af518a238451cd4e949bef899120e799fda4 Deserialize the typed request alongside its original JSON value.
     pub fn new(raw: Value) -> Result<Self, String> {
         let fields = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
         Ok(Self { raw, fields })
@@ -139,6 +140,7 @@ impl Request {
 #[cfg(not(verus_keep_ghost))]
 impl std::ops::Deref for Request {
     type Target = Fields;
+    // verus-boundary 8d9dcf38389faaf9e1e3436e4f641fae202b2306f70d0f91b3b5a765849d114c Borrow the typed request fields through the Rust Deref trait.
     fn deref(&self) -> &Fields {
         &self.fields
     }

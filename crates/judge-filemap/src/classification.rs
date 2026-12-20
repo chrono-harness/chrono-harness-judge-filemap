@@ -66,6 +66,7 @@ mod native {
         candidate: Vec<String>,
     }
 
+    // verus-boundary d43ab1b7304535f885bdf03ddcdc60fbdf0b6556c535ddd272f95756126b115a Read changed FILEMAP rows into the Mixed judge JSON envelope.
     fn endpoint(r: &Endpoint, delta: &BTreeSet<&str>) -> Value {
         let mut surfaces = BTreeMap::new();
         for file in r.filemap()["files"].as_array().unwrap() {
@@ -79,6 +80,7 @@ mod native {
 
     // Registration resolves selectors and historical conversions before classification.
     // External documents must be read with this invocation's Git reader.
+    // verus-boundary 5466037791d8d269bbe4e8259f9b78e296e1cb0d56ae5ec696029ea257c8ccf5 Read registered JSON documents and Git blobs from select_source decisions.
     fn documents(
         side: Side,
         registration: &Endpoint,
@@ -115,6 +117,7 @@ mod native {
         Ok(docs)
     }
 
+    // verus-boundary 15f660ce915b28b82c2d6a71342b2a3f3a93523298b6e2bfb6e8eb684bd3d428 Invoke the Mixed judge for paths and classification using path_available and select_source.
     pub(crate) fn for_endpoints(
         root: &Path,
         endpoints: [&Endpoint; 2],

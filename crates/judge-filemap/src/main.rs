@@ -11,6 +11,19 @@ use chrono_judge_filemap::verified_graph::equal_text;
 verus! {
 pub enum Operation { Version, CostData, Evaluate, Summary, Endpoint, Closure, Collection, NativeImpact, Prepare, Judge }
 
+pub fn query_usage(op: &Operation, argc: usize) -> (invalid: bool)
+    ensures invalid == (argc != 1 && !(*op is Judge || *op is Version)),
+{
+    argc != 1 && !matches!(op, Operation::Judge | Operation::Version)
+}
+
+pub fn finish<E,F: FnOnce(E)>(result: Result<(),E>, report: F) -> (status: u8)
+    requires result is Err ==> report.requires((result.unwrap_err(),)),
+    ensures status == if result is Ok { 0u8 } else { 2u8 },
+{
+    match result { Ok(()) => 0, Err(e) => { report(e); 2 } }
+}
+
 /// Unknown and non-UTF-8 words are passed to the public judge. Version accepts a sole argument.
 pub fn operation(first: Option<&str>, argc: usize) -> (op: Operation)
     ensures op == match first {
@@ -36,6 +49,7 @@ pub fn operation(first: Option<&str>, argc: usize) -> (op: Operation)
 use std::io::Write;
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8aa9f3e0db5a655102d5b752b9fd15dc279af033644265c158a0d856faa45575 Read OS arguments, invoke operation and query_usage, then route native streams through finish or exec the runner.
 fn main() -> std::process::ExitCode {
     use std::os::unix::process::CommandExt;
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -45,19 +59,16 @@ fn main() -> std::process::ExitCode {
         let mut output = std::io::stdout().lock();
         let result = writeln!(output, "chrono-judge-filemap {}", env!("CARGO_PKG_VERSION"))
             .and_then(|()| output.flush());
-        return match result {
-            Ok(()) => 0.into(),
-            Err(error) => {
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "failed to write version to stdout: {error}"
-                );
-                2.into()
-            }
-        };
+        return finish(result, |error| {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "failed to write version to stdout: {error}"
+            );
+        })
+        .into();
     }
     if !matches!(op, Operation::Judge | Operation::Prepare) {
-        if arguments.len() != 1 {
+        if query_usage(&op, arguments.len()) {
             if matches!(op, Operation::Summary) {
                 eprintln!("E_USAGE: impact-summary reads one FILEMAP impact from stdin");
             } else {
@@ -89,13 +100,7 @@ fn main() -> std::process::ExitCode {
             serde_json::to_writer(&mut output, &value).map_err(|e| e.to_string())?;
             output.flush().map_err(|e| e.to_string())
         });
-        return match result {
-            Ok(()) => 0.into(),
-            Err(error) => {
-                eprintln!("{error}");
-                2.into()
-            }
-        };
+        return finish(result, |error| eprintln!("{error}")).into();
     }
     let current = match std::env::current_exe() {
         Ok(path) => path,
@@ -106,7 +111,7 @@ fn main() -> std::process::ExitCode {
     };
     let mut command = std::process::Command::new("chrono-harness");
     if matches!(op, Operation::Prepare) {
-        if arguments.len() != 1 {
+        if query_usage(&op, arguments.len()) {
             eprintln!("E_USAGE: cost-inputs-v1 reads one query from stdin");
             return 2.into();
         }
