@@ -567,6 +567,93 @@ fn impact_views_reject_incomplete_or_over_budget_streams() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn unscoped_wire_restores_all_nodes_including_changed_and_unreached_files() {
+    use chrono_judge_filemap::{
+        NodeDefinition, NodePair, Record, RecordPair, decode_impact, wire_impact,
+    };
+    use serde_json::json;
+    let (mut impact, _) = chrono_judge_filemap::produce(
+        &support::views("standard", "standard"),
+        &[],
+        support_classification::reply(&[]),
+    );
+    let owner = impact
+        .records
+        .get_mut("/records/projects/owners/host")
+        .unwrap();
+    for i in 0..4096 {
+        let path = format!("src/~{i}.rs");
+        let name = format!("file:{path}");
+        let value = json!({"path":path,"kind":"source"});
+        owner.base.as_mut().unwrap().targets.insert(name.clone());
+        let def = NodeDefinition {
+            identity: name.clone(),
+            value: value.clone(),
+        };
+        impact.nodes.insert(
+            name.clone(),
+            NodePair {
+                base_definitions: vec![def.clone()],
+                candidate_definitions: if i == 0 { vec![] } else { vec![def] },
+            },
+        );
+    }
+    for i in 0..4096 {
+        let path = format!("src/~{i}.rs");
+        let name = format!("file:{path}");
+        let row = Record {
+            path: "map".into(),
+            source_pointer: Some("/files/0".into()),
+            targets: [name].into_iter().collect(),
+            value: json!({"path":path,"kind":"source"}),
+        };
+        impact.records.insert(
+            format!("/records/filemap/files/src~1~0{i}.rs"),
+            RecordPair {
+                base: Some(row.clone()),
+                candidate: if i == 1 { None } else { Some(row) },
+            },
+        );
+    }
+    let original = serde_json::to_vec(&impact).unwrap();
+    let packed = wire_impact(impact).unwrap();
+    assert!(packed.get("inventory_sha256").is_none());
+    assert!(packed["full_inventory_v1"]["gzip_hex"].is_string());
+    assert!(serde_json::to_vec(&packed).unwrap().len() < original.len() / 5);
+    let restored = decode_impact(packed.clone()).unwrap();
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), original);
+    for field in ["records", "nodes", "inventory_sha256"] {
+        let mut bad = packed.clone();
+        bad[field] = json!({});
+        assert!(
+            decode_impact(bad)
+                .unwrap_err()
+                .to_string()
+                .contains("mixed full")
+        );
+    }
+    let mut bad = packed.clone();
+    bad["full_inventory_v1"]["sha256"] = json!("bad");
+    assert!(
+        decode_impact(bad)
+            .unwrap_err()
+            .to_string()
+            .contains("digest mismatch")
+    );
+    let hex = packed["full_inventory_v1"]["gzip_hex"].as_str().unwrap();
+    for invalid in [
+        format!("{hex}00"),
+        hex[..hex.len() - 2].into(),
+        format!("{hex}{hex}"),
+    ] {
+        let mut bad = packed.clone();
+        bad["full_inventory_v1"]["gzip_hex"] = json!(invalid);
+        assert!(decode_impact(bad).is_err());
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn indexed_targets_round_trip_every_endpoint_and_reject_invalid_evidence() {
     use chrono_judge_filemap::Impact;
     use chrono_judge_filemap::{Record, RecordPair, impact_summary, wire_impact};

@@ -80,7 +80,7 @@ pub mod registration;
 #[cfg(not(verus_keep_ghost))]
 use graph::{Closure, Edge, EdgeKind, Origin, Seed, UnionEdge};
 #[cfg(not(verus_keep_ghost))]
-pub use records::{Change, Record, RecordPair, wire_impact};
+pub use records::{Change, Record, RecordPair, decode_impact, wire_impact};
 #[cfg(not(verus_keep_ghost))]
 use registration::{Endpoint, NodeKind, NodeView, Views};
 #[cfg(not(verus_keep_ghost))]
@@ -199,12 +199,12 @@ pub fn scope_impact(impact: &mut Impact) -> Result<(), String> {
 
 /// Decode the complete public impact before projecting fields used by projects and costs.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2a04bd61c429f6ab6f13f2534d3da9a27102cb7a76f6794d31ad021e37882b7d Read and decode the public JSON impact using the host's Serde representation.
+// verus-boundary d8a40e25cfae32011476a17f95da16509d18eaf49b20464a12d6e13d1e6d7380 Read and decode the public JSON impact using the host's Serde representation.
 pub fn impact_summary(input: impl std::io::Read) -> Result<Value, serde_json::Error> {
     // The judge protocol hands its consumers a JSON value. Decode from that same
     // representation so a rejected field keeps the original Serde diagnostic.
     let value: Value = serde_json::from_reader(input)?;
-    let impact: Impact = serde_json::from_value(value)?;
+    let impact = decode_impact(value)?;
     Ok(summarize(impact))
 }
 
