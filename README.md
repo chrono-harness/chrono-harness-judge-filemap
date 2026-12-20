@@ -18,6 +18,8 @@ For example, deleting a test edge can affect selection even when no source file 
 
 FILEMAP alone supports `--version`, `impact-summary` and `closure-v1`. For `E_USAGE`, remove extra arguments and supply the query on stdin.
 
+Large scoped judge results can carry `records` as `rows`, `target_index_v1` and `records_sha256`. Each target maps to its sorted endpoint slots in record ID order, base then candidate, skipping absent endpoints. The index is canonical JSON in one hex-encoded gzip member. Its encoded bytes, decoded JSON and reconstructed target strings each have a 64 MiB limit. The decoder checks the digest of the expanded record map before projecting a summary. Use the same FILEMAP version for evaluation, native replay, cost preparation and summary queries. The decoder also accepts plain records. Serializing a decoded `Impact` or requesting endpoint witnesses gives plain records.
+
 ### Summarize an impact report
 
 `chrono-judge-filemap impact-summary` parses the whole stdin JSON as `Impact` before emitting one JSON object on stdout. Projects consumes key-sorted `reached` and original-order `retired_tests`. Cost also needs the original `schema`, `delta` and `tests`, plus `required_tests` projected to node names in original order. Consumers decide which preserved schema strings they support. Success exits 0. Input or output errors go to stderr with exit 2.
