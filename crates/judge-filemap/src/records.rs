@@ -301,11 +301,23 @@ pub mod target_policy {
     pub fn canonical_index(count: usize, same_encoding: bool) -> (valid: bool)
         ensures valid == (count > 0 && same_encoding),
     { count != 0 && same_encoding }
+
+    pub fn full_index(scoped: bool, nodes: usize) -> (yes: bool)
+        ensures yes == (!scoped && nodes >= 4096),
+    { !scoped && nodes >= 4096 }
+
+    pub fn file_candidate(same: bool, single: bool, matching: bool, originals: bool) -> (yes: bool)
+        ensures yes == (same && single && matching && originals),
+    { same && single && matching && originals }
+
+    pub fn insert_inventory(plain: bool, collision: bool, clean: bool) -> (yes: bool)
+        ensures yes == (plain && !collision && clean),
+    { plain && !collision && clean }
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub use target_index::{decode_records, wire_impact};
+pub use target_index::{decode_impact, decode_records, wire_impact};
 
 #[cfg(not(verus_keep_ghost))]
 mod target_index {
@@ -316,6 +328,7 @@ mod target_index {
     use std::io::Read;
 
     type Rows = BTreeMap<String, RecordPair>;
+    type Nodes = BTreeMap<String, crate::NodePair>;
     use super::target_policy::*;
 
     #[derive(Deserialize, Serialize)]
@@ -341,10 +354,213 @@ mod target_index {
             .map(|record| &mut record.targets)
     }
 
-    /// Keep small or unscoped results in their public form. Only the judge wire
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Inventory {
+        rows: Rows,
+        nodes: Nodes,
+        files: BTreeMap<String, (Record, Vec<usize>)>,
+    }
+
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct PackedInventory {
+        gzip_hex: String,
+        sha256: String,
+    }
+
+    // verus-boundary b467695545fd4dc7fb0a6a1f85187844332f686acee4c1500e02d19e248918ec Hash the complete ordered Serde maps before factoring or after reconstruction.
+    fn inventory_hash(rows: &Rows, nodes: &Nodes) -> Result<String, String> {
+        let mut hash = digest_io::IoWrapper(Sha256::new());
+        serde_json::to_writer(&mut hash, &(rows, nodes)).map_err(|e| e.to_string())?;
+        Ok(hex::encode(hash.0.finalize()))
+    }
+
+    // verus-boundary 46e9c696ff40b78f70dd1a91baa256f436a21a8a28367cce7092c125888374aa Factor BTreeMap file pairs selected by file_candidate and encode canonical Serde inventory bytes.
+    fn pack_inventory(mut impact: Impact) -> Result<Value, String> {
+        let mut rows = std::mem::take(&mut impact.records);
+        let mut nodes = std::mem::take(&mut impact.nodes);
+        let sha256 = inventory_hash(&rows, &nodes)?;
+        let mut files = BTreeMap::new();
+        nodes.retain(|node, pair| {
+            let Some(path) = node.strip_prefix("file:") else {
+                return true;
+            };
+            let id = format!("/records/filemap/files/{}", escape(path));
+            let Some(row) = rows.get(&id) else {
+                return true;
+            };
+            let Some(record) = &row.base else { return true };
+            let same_definition = |defs: &[crate::NodeDefinition]| {
+                matches!(defs, [d]
+                if d.identity == *node && d.value == record.value)
+            };
+            if !file_candidate(
+                row.base == row.candidate,
+                record.targets.len() == 1 && record.targets.contains(node),
+                record.value["path"].as_str() == Some(path),
+                same_definition(&pair.base_definitions)
+                    && same_definition(&pair.candidate_definitions),
+            ) {
+                return true;
+            }
+            let mut template = record.clone();
+            template.targets.clear();
+            template.value.as_object_mut().unwrap().remove("path");
+            files.insert(path.to_owned(), (template, Vec::new()));
+            rows.remove(&id);
+            false
+        });
+        let mut references = 0;
+        for (id, set) in slots(&mut rows).enumerate() {
+            set.retain(|target| {
+                if let Some((_, ids)) = target.strip_prefix("file:").and_then(|p| files.get_mut(p))
+                {
+                    references = add_cost(references, target_cost(target.as_bytes()));
+                    ids.push(id);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if !complete_index(references, 0) {
+            return Err("expanded targets exceed bound".into());
+        }
+        let data = Inventory { rows, nodes, files };
+        let raw = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+        if !complete_index(raw.len(), 0) {
+            return Err("full inventory exceeds decoded bound".into());
+        }
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        std::io::Write::write_all(&mut encoder, &raw).map_err(|e| e.to_string())?;
+        let packed = encoder.finish().map_err(|e| e.to_string())?;
+        if !complete_index(add_cost(packed.len(), packed.len()), 0) {
+            return Err("oversized full inventory".into());
+        }
+        let mut value = serde_json::to_value(impact).map_err(|e| e.to_string())?;
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("records");
+        fields.remove("nodes");
+        value["full_inventory_v1"] = json!(PackedInventory {
+            gzip_hex: hex::encode(packed),
+            sha256
+        });
+        Ok(value)
+    }
+
+    // verus-boundary 0f74db1fc961f2a48ce494a9045475be867fe5a565e48a378183a2654623219d Rebuild typed maps from file templates, validating ordered_slots and charging target references before cloning.
+    fn restore_inventory(mut data: Inventory) -> Result<(Rows, Nodes), String> {
+        let mut targets: Vec<_> = slots(&mut data.rows).collect();
+        let mut left = BOUND;
+        for (path, (_, ids)) in &data.files {
+            if !ids.is_empty() && !ordered_slots(ids) {
+                return Err("invalid inventory slots".into());
+            }
+            let name = format!("file:{path}");
+            let cost = target_cost(name.as_bytes());
+            for &slot in ids {
+                left = charge(left, cost, slot, targets.len())?;
+                if !targets[slot].insert(name.clone()) {
+                    return Err("duplicate inventory target".into());
+                }
+            }
+        }
+        drop(targets);
+        for (path, (mut row, _)) in data.files {
+            let id = format!("/records/filemap/files/{}", escape(&path));
+            let name = format!("file:{path}");
+            if !insert_inventory(
+                row.targets.is_empty(),
+                data.rows.contains_key(&id) || data.nodes.contains_key(&name),
+                row.value.is_object() && row.value.get("path").is_none(),
+            ) {
+                return Err("conflicting file inventory".into());
+            }
+            row.value["path"] = Value::String(path);
+            row.targets.insert(name.clone());
+            let definition = crate::NodeDefinition {
+                identity: name.clone(),
+                value: row.value.clone(),
+            };
+            data.nodes.insert(
+                name,
+                crate::NodePair {
+                    base_definitions: vec![definition.clone()],
+                    candidate_definitions: vec![definition],
+                },
+            );
+            data.rows.insert(
+                id,
+                RecordPair {
+                    base: Some(row.clone()),
+                    candidate: Some(row),
+                },
+            );
+        }
+        Ok((data.rows, data.nodes))
+    }
+
+    // verus-boundary 92fb201f465cbcfc3340c42e92267a7c014fe82d08818877ddb8542c6a318bc4 Read bounded gzip from the judge wire and verify canonical_index and the reconstructed Serde inventory digest.
+    fn unpack(packed: PackedInventory) -> Result<(Rows, Nodes), String> {
+        if !complete_index(packed.gzip_hex.len(), 0) {
+            return Err("oversized full inventory".into());
+        }
+        let bytes = hex::decode(packed.gzip_hex).map_err(|e| e.to_string())?;
+        let mut decoder = GzDecoder::new(bytes.as_slice());
+        let mut raw = Vec::new();
+        decoder
+            .by_ref()
+            .take(BOUND as u64 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| e.to_string())?;
+        if !complete_index(raw.len(), decoder.into_inner().len()) {
+            return Err("oversized full inventory or trailing gzip data".into());
+        }
+        let data: Inventory = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        if !canonical_index(
+            raw.len(),
+            serde_json::to_vec(&data).map_err(|e| e.to_string())? == raw,
+        ) {
+            return Err("noncanonical full inventory".into());
+        }
+        let (rows, nodes) = restore_inventory(data)?;
+        if !equal_text(&inventory_hash(&rows, &nodes)?, &packed.sha256) {
+            return Err("full inventory digest mismatch".into());
+        }
+        Ok((rows, nodes))
+    }
+
+    // verus-boundary 81afdf8e46ac3169253fbf5887176578a0afaffe5b473fa65e4d5a3ccea51bef Dispatch Serde input by the full inventory marker, rejecting mixed representations before unpacking.
+    pub fn decode_impact(mut value: Value) -> Result<Impact, serde_json::Error> {
+        use serde::de::Error;
+        let Some(packed) = value
+            .as_object_mut()
+            .and_then(|v| v.remove("full_inventory_v1"))
+        else {
+            return serde_json::from_value(value);
+        };
+        if ["inventory_sha256", "records", "nodes"]
+            .iter()
+            .any(|key| value.get(key).is_some())
+        {
+            return Err(serde_json::Error::custom("mixed full and inline inventory"));
+        }
+        value["records"] = json!({});
+        value["nodes"] = json!({});
+        let mut impact: Impact = serde_json::from_value(value)?;
+        (impact.records, impact.nodes) =
+            unpack(serde_json::from_value(packed)?).map_err(serde_json::Error::custom)?;
+        Ok(impact)
+    }
+
+    /// Keep small results in their public form. Only the judge wire
     /// shares repeated targets. Ordinary Impact serialization expands all rows.
-    // verus-boundary e0c89e9f425e894a44730ea9115ec3a5bbfcda9fc5161442d4cda581f1f318fe Encode Serde rows and gzip bytes according to target_cost, add_cost, try_index and use_index.
+    // verus-boundary 9b3cb9e4b28dee2570a3b939e34e95f0af0a03373d900ff9ac45ae4816e7f099 Encode Serde rows and gzip bytes according to target_cost, add_cost, try_index and use_index.
     pub fn wire_impact(mut impact: Impact) -> Result<Value, String> {
+        if full_index(impact.inventory_sha256.is_some(), impact.nodes.len()) {
+            return pack_inventory(impact);
+        }
         let bytes: usize = slots(&mut impact.records)
             .flat_map(|set| set.iter())
             .map(|target| target_cost(target.as_bytes()))

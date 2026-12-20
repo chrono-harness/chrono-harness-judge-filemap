@@ -63,7 +63,7 @@ mod native {
         let result = prepare_request(&req, &envelope["protocol"], &mut outputs);
         Ok(json!({"request_id":req.request_id,"outputs":outputs,"result":result}))
     }
-    // verus-boundary ebdc8d2d84242be3dcebbf12e9a61608f05bfc7233bfcbbd0471a49c7c9f97b9 Read the Registration process reply, preserve Git facts and serialize the bound_cost_input projection.
+    // verus-boundary 9e662e610046c157428a51254293bf02990a4476f544f9dc4286e7a33664b604 Read the Registration process reply, preserve Git facts and serialize the bound_cost_input projection.
     fn prepare_request(
         req: &Request,
         protocol: &Value,
@@ -101,7 +101,7 @@ mod native {
         if let Some(error) = reply.get("error") {
             return Err(error.as_str().ok_or("invalid registration error")?.into());
         }
-        let parsed: Impact = serde_json::from_value(req.raw["impact"].clone())
+        let parsed: Impact = crate::decode_impact(req.raw["impact"].clone())
             .map_err(|e| format!("E_IMPACT: {e}"))?;
         let prior = req.raw["prior_results"]
             .as_array()
