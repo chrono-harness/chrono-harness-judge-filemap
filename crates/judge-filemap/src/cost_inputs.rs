@@ -3,6 +3,28 @@
 use vstd::prelude::*;
 
 verus! {
+/// A matching reply retains its Git observations even when its provider failed.
+pub fn cost_reply<'a, T>(identity: bool, facts: Option<T>, error: Option<Option<&'a str>>)
+    -> (out: (Option<T>, Result<(), &'a str>))
+    ensures
+        out.0 == if identity { facts } else { None },
+        out.1 == if !identity { Err("E_PROTOCOL: registration query identity") }
+            else { match error {
+                None => Ok(()),
+                Some(Some(message)) => Err(message),
+                Some(None) => Err("invalid registration error"),
+            } },
+{
+    if !identity {
+        return (None, Err("E_PROTOCOL: registration query identity"));
+    }
+    let result = match error {
+        Some(message) => Err(message.unwrap_or("invalid registration error")),
+        None => Ok(()),
+    };
+    (facts, result)
+}
+
 /// The JSON adapter observes an optional prior impact and compares it with the full value.
 pub trait PriorImpact: Sized {
     spec fn comparison(&self, expected: &Self) -> Option<bool>;
@@ -63,7 +85,7 @@ mod native {
         let result = prepare_request(&req, &envelope["protocol"], &mut outputs);
         Ok(json!({"request_id":req.request_id,"outputs":outputs,"result":result}))
     }
-    // verus-boundary 9e662e610046c157428a51254293bf02990a4476f544f9dc4286e7a33664b604 Read the Registration process reply, preserve Git facts and serialize the bound_cost_input projection.
+    // verus-boundary 9cf9eb71ad314b0759be7d0d483e85188d6554857df2723c796251551d22115e Decode the registration reply, pass its fields to cost_reply and serialize the bound_cost_input projection.
     fn prepare_request(
         req: &Request,
         protocol: &Value,
@@ -86,21 +108,19 @@ mod native {
         )?;
         let mut reply = crate::strict_json::parse(&bytes)
             .map_err(|e| format!("invalid registration filemap views: {e}"))?;
-        if !crate::request::request_id_matches(
+        let identity = crate::request::request_id_matches(
             Some(&req.request_id),
             reply.get("request_id").map(Value::as_str),
-        ) {
-            return Err("E_PROTOCOL: registration query identity".into());
-        }
-        if let Some(facts) = reply
+        );
+        let facts = reply
             .as_object_mut()
-            .and_then(|obj| obj.remove("git_facts"))
-        {
+            .and_then(|obj| obj.remove("git_facts"));
+        let (facts, result) =
+            super::cost_reply(identity, facts, reply.get("error").map(Value::as_str));
+        if let Some(facts) = facts {
             outputs["git_facts"] = facts;
         }
-        if let Some(error) = reply.get("error") {
-            return Err(error.as_str().ok_or("invalid registration error")?.into());
-        }
+        result?;
         let parsed: Impact = crate::decode_impact(req.raw["impact"].clone())
             .map_err(|e| format!("E_IMPACT: {e}"))?;
         let prior = req.raw["prior_results"]

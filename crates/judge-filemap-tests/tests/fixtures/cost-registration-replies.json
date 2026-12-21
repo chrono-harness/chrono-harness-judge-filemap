@@ -3,6 +3,7 @@
   "identity": "{\"request_id\":\"cost-check\",\"request_id\":\"cost-check\"}",
   "diagnostic": "{\"request_id\":\"cost-check\",\"error\":\"first\",\"error\":\"second\"}",
   "nested": "{\"request_id\":\"cost-check\",\"candidate\":{\"filemap\":{\"cost\":1,\"cost\":2}}}",
-  "wrong": "{\"request_id\":\"other\"}",
+  "wrong": "{\"request_id\":\"other\",\"error\":\"foreign error\",\"git_facts\":{\"observed\":true}}",
+  "invalid_error": "{\"request_id\":\"cost-check\",\"error\":false,\"git_facts\":{\"observed\":true}}",
   "error": "{\"request_id\":\"cost-check\",\"error\":\"registration rejected\",\"git_facts\":{\"observed\":true}}"
 }
