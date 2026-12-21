@@ -89,7 +89,7 @@ pub fn problem(source: bool, target: bool, valid: bool) -> (out: Option<EdgeProb
         else if !target { Some(EdgeProblem::MissingTarget) }
         else if !valid { Some(EdgeProblem::InvalidType) } else { None },
 {
-    if !source { Some(EdgeProblem::MissingSource) }
+    if source { Some(EdgeProblem::MissingSource) }
     else if !target { Some(EdgeProblem::MissingTarget) }
     else if !valid { Some(EdgeProblem::InvalidType) } else { None }
 }
