@@ -8,6 +8,36 @@ pub mod policy {
     pub enum Side { Base, Candidate }
     pub enum Source { Invalid, Config, Judges, Projects, Filemap, Workflow, Read(&'static str) }
 
+    pub fn changed_surface<T>(changed: bool, value: T) -> (out: Option<T>)
+        ensures out == if changed { Some(value) } else { None },
+    {
+        if changed { Some(value) } else { None }
+    }
+
+    pub fn named_document(pointers: usize) -> (named: bool)
+        ensures named == (pointers > 0),
+    {
+        pointers != 0
+    }
+
+    /// Both maps share a mutable reader. A failed base read must stop the sequence.
+    pub fn read_pair<T, E, F: FnOnce() -> Result<T, E>>(
+        before: Result<T, E>, candidate: F,
+    ) -> (out: Result<(T, T), E>)
+        requires before.is_ok() ==> candidate.requires(()),
+        ensures match before {
+            Err(e) => out == Err(e),
+            Ok(base) => match out {
+                Ok((a, b)) => a == base && candidate.ensures((), Ok(b)),
+                Err(e) => candidate.ensures((), Err(e)),
+            },
+        },
+    {
+        let base = before?;
+        let after = candidate()?;
+        Ok((base, after))
+    }
+
     /// Only a named path with a blob at this endpoint can supply a document.
     pub fn path_available(side: Side, named: bool, old_blob: bool, new_blob: bool) -> (ok: bool)
         ensures ok == (named && match side { Side::Base => old_blob, Side::Candidate => new_blob }),
@@ -46,7 +76,9 @@ pub(crate) use native::for_endpoints;
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::policy::{Side, Source, path_available, select_source};
+    use super::policy::{
+        Side, Source, changed_surface, named_document, path_available, read_pair, select_source,
+    };
     use crate::registration::Endpoint;
     use crate::{
         Delta,
@@ -66,13 +98,13 @@ mod native {
         candidate: Vec<String>,
     }
 
-    // verus-boundary d43ab1b7304535f885bdf03ddcdc60fbdf0b6556c535ddd272f95756126b115a Read changed FILEMAP rows into the Mixed judge JSON envelope.
+    // verus-boundary f227f15d1be3a60c1d6c0d7ad5fbfeb7c5ffc6c2b1f8f3dd26591ee5fbdf9c0d Serialize changed_surface rows with the first registered surface per path.
     fn endpoint(r: &Endpoint, delta: &BTreeSet<&str>) -> Value {
         let mut surfaces = BTreeMap::new();
         for file in r.filemap()["files"].as_array().unwrap() {
             let path = file["path"].as_str().unwrap();
-            if delta.contains(path) {
-                surfaces.entry(path).or_insert(&file["surface"]);
+            if let Some(row) = changed_surface(delta.contains(path), file) {
+                surfaces.entry(path).or_insert(&row["surface"]);
             }
         }
         json!({"surfaces":surfaces,"workflow":r.config()["registries"]["workflow"],"semantic_fields":r.config()["semantic_fields"]})
@@ -117,7 +149,7 @@ mod native {
         Ok(docs)
     }
 
-    // verus-boundary 15f660ce915b28b82c2d6a71342b2a3f3a93523298b6e2bfb6e8eb684bd3d428 Invoke the Mixed judge for paths and classification using path_available and select_source.
+    // verus-boundary 76850b3e9196650e54eebba06b0f84e400aeb106bc6ce7e6ca3d0f26ad8c0720 Adapt Mixed judge JSON and the Git reader to named_document, path_available and read_pair.
     pub(crate) fn for_endpoints(
         root: &Path,
         endpoints: [&Endpoint; 2],
@@ -148,7 +180,7 @@ mod native {
         let named: BTreeSet<_> = [base, candidate]
             .iter()
             .flat_map(|endpoint| endpoint.config()["semantic_fields"].as_array().unwrap())
-            .filter(|rule| !rule["pointers"].as_array().unwrap().is_empty())
+            .filter(|rule| named_document(rule["pointers"].as_array().unwrap().len()))
             .map(|rule| rule["path"].as_str().unwrap())
             .collect();
         let read = |side, registration, requested, reader: &mut Reader| {
@@ -166,8 +198,9 @@ mod native {
                 .collect();
             documents(side, registration, requested, &available, reader)
         };
-        let before = read(Side::Base, base, &selected.base, reader)?;
-        let after = read(Side::Candidate, candidate, &selected.candidate, reader)?;
+        let (before, after) = read_pair(read(Side::Base, base, &selected.base, reader), || {
+            read(Side::Candidate, candidate, &selected.candidate, reader)
+        })?;
         let paths = delta.iter().map(|d| d.path.as_str()).collect();
         Ok(invoke(
             "classify-v1",

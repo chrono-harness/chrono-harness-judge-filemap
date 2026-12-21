@@ -1573,6 +1573,25 @@ proof fn unique_report_name(
     }
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn classification_preserves_requested_surfaces_and_the_first_error() {
+    use policy::document_policy::{changed_surface, named_document, read_pair};
+    expect(changed_surface(false, 7u8).is_none());
+    expect(changed_surface(true, 7u8) == Some(7));
+    expect(!named_document(0));
+    expect(named_document(1));
+
+    let first = read_pair(Err::<u8, u8>(1), || requires false, {
+        expect(false);
+        Err(2)
+    });
+    expect(matches!(first, Err(1)));
+    let second = read_pair(Ok(7u8), || -> (r: Result<u8, u8>) ensures r == Err(2), { Err(2) });
+    expect(matches!(second, Err(2)));
+    let pair = read_pair(Ok(7u8), || -> (r: Result<u8, u8>) ensures r == Ok(11), { Ok(11) });
+    expect(matches!(pair, Ok((7, 11))));
+}
+
 /// Different endpoint blobs, duplicate requests, role collisions, and external
 /// reads all affect the actual document delivered to the mixed classifier.
 #[cfg(verus_keep_ghost)]
