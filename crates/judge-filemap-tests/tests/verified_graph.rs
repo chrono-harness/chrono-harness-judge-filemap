@@ -1169,10 +1169,12 @@ fn cost_preparation_binds_prior_impacts_and_registration_reply() {
         binding_error
     );
     let response = |case| prepare(json!([matched]), &impact["delta"], case);
-    assert_eq!(
-        response("wrong")["result"]["Err"],
-        "E_PROTOCOL: registration query identity"
-    );
+    let wrong = response("wrong");
+    assert_eq!(wrong["result"]["Err"], "E_PROTOCOL: registration query identity");
+    assert_eq!(wrong["outputs"], json!({}));
+    let invalid = response("invalid_error");
+    assert_eq!(invalid["result"]["Err"], "invalid registration error");
+    assert_eq!(invalid["outputs"]["git_facts"]["observed"], true);
     let error = response("error");
     assert_eq!(error["result"]["Err"], "registration rejected");
     assert_eq!(error["outputs"]["git_facts"]["observed"], true);
