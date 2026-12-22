@@ -1,4 +1,6 @@
 {
+  "no_facts": "{\"request_id\":\"cost-check\",\"error\":\"refused\"}",
+  "null_facts": "{\"request_id\":\"cost-check\",\"error\":\"refused\",\"git_facts\":null}",
   "complete": "{\"request_id\":\"cost-check\",\"base\":{\"nodes\":[\"before\"]},\"candidate\":{\"nodes\":[\"after\"]},\"git_facts\":{\"generation\":18446744073709551615}}",
   "identity": "{\"request_id\":\"cost-check\",\"request_id\":\"cost-check\"}",
   "diagnostic": "{\"request_id\":\"cost-check\",\"error\":\"first\",\"error\":\"second\"}",

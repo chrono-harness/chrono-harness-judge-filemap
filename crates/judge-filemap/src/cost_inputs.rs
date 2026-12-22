@@ -25,6 +25,28 @@ pub fn cost_reply<'a, T>(identity: bool, facts: Option<T>, error: Option<Option<
     (facts, result)
 }
 
+/// Write only admitted observations, including on provider failure. Never decode
+/// the cost input after a failed reply.
+pub(crate) fn finish_reply<T, I, W: FnOnce(T), F: FnOnce() -> Result<I, String>>(
+    reply: (Option<T>, Result<(), &str>), write: W, project: F,
+) -> (out: Result<I, String>)
+    requires
+        reply.0 matches Some(facts) ==> write.requires((facts,)),
+        reply.1 is Ok ==> project.requires(()),
+    ensures
+        reply.0 matches Some(facts) ==> write.ensures((facts,), ()),
+        match reply.1 {
+            Err(message) => out matches Err(e) && e@ == message@,
+            Ok(()) => project.ensures((), out),
+        },
+{
+    if let Some(facts) = reply.0 { write(facts); }
+    match reply.1 {
+        Err(message) => Err(message.to_owned()),
+        Ok(()) => project(),
+    }
+}
+
 /// The JSON adapter observes an optional prior impact and compares it with the full value.
 pub trait PriorImpact: Sized {
     spec fn comparison(&self, expected: &Self) -> Option<bool>;
@@ -39,6 +61,36 @@ pub fn bound_cost_input<R: PriorImpact>(rows: &[R], expected: &R, delta_matches:
         && (forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows@[i].comparison(expected)) != Some(false))),
 {
     delta_matches && prior_impacts_match(rows, expected)
+}
+
+/// A malformed impact takes precedence over a missing producer list. Only
+/// a decoded impact with a producer list can be compared to the sealed DELTA.
+pub(crate) fn bind_impact<I, R: PriorImpact, D: FnOnce(&I) -> bool>(
+    decoded: Result<I, String>, prior: Option<&[R]>, expected: &R, delta_matches: D,
+) -> (out: Result<I, String>)
+    requires
+        decoded is Ok && prior is Some ==> delta_matches.requires((&decoded.unwrap(),)),
+    ensures match decoded {
+        Err(message) => out == Err(message),
+        Ok(impact) => match prior {
+            None => out matches Err(e) && e@ == "missing prior results"@,
+            Some(rows) => exists|same: bool| #[trigger] delta_matches.ensures((&impact,), same)
+                && if same
+                    && (exists|i: int| 0 <= i < rows.len() && (#[trigger] rows@[i].comparison(expected)) == Some(true))
+                    && (forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows@[i].comparison(expected)) != Some(false))
+                { out == Ok(impact) }
+                else { out matches Err(e) && e@ == "E_IMPACT: missing or conflicting bound FILEMAP output"@ },
+        },
+    },
+{
+    let impact = decoded?;
+    let Some(rows) = prior else { return Err("missing prior results".to_owned()); };
+    let same = delta_matches(&impact);
+    if bound_cost_input(rows, expected, same) {
+        Ok(impact)
+    } else {
+        Err("E_IMPACT: missing or conflicting bound FILEMAP output".to_owned())
+    }
 }
 
 /// At least one producer must supply the expected impact. Any conflicting producer rejects it.
@@ -85,7 +137,7 @@ mod native {
         let result = prepare_request(&req, &envelope["protocol"], &mut outputs);
         Ok(json!({"request_id":req.request_id,"outputs":outputs,"result":result}))
     }
-    // verus-boundary 9cf9eb71ad314b0759be7d0d483e85188d6554857df2723c796251551d22115e Decode the registration reply, pass its fields to cost_reply and serialize the bound_cost_input projection.
+    // verus-boundary e7b20d065f60eeb65d1dc6e4c692c553e54ac7fe9ed2dd9e01fff4e67e74bcfe Run Registration and adapt JSON reads and writes to cost_reply, finish_reply and bind_impact.
     fn prepare_request(
         req: &Request,
         protocol: &Value,
@@ -115,24 +167,20 @@ mod native {
         let facts = reply
             .as_object_mut()
             .and_then(|obj| obj.remove("git_facts"));
-        let (facts, result) =
-            super::cost_reply(identity, facts, reply.get("error").map(Value::as_str));
-        if let Some(facts) = facts {
-            outputs["git_facts"] = facts;
-        }
-        result?;
-        let parsed: Impact = crate::decode_impact(req.raw["impact"].clone())
-            .map_err(|e| format!("E_IMPACT: {e}"))?;
-        let prior = req.raw["prior_results"]
-            .as_array()
-            .ok_or("missing prior results")?;
-        if !super::bound_cost_input(
-            prior,
-            &req.raw["impact"],
-            crate::verified_graph::admit_delta(&req.delta, &parsed.delta).is_ok(),
-        ) {
-            return Err("E_IMPACT: missing or conflicting bound FILEMAP output".into());
-        }
+        let admitted = super::cost_reply(identity, facts, reply.get("error").map(Value::as_str));
+        let parsed: Impact = super::finish_reply(
+            admitted,
+            |facts| outputs["git_facts"] = facts,
+            || {
+                let impact = &req.raw["impact"];
+                super::bind_impact(
+                    crate::decode_impact(impact.clone()).map_err(|e| format!("E_IMPACT: {e}")),
+                    req.raw["prior_results"].as_array().map(Vec::as_slice),
+                    impact,
+                    |parsed| crate::verified_graph::admit_delta(&req.delta, &parsed.delta).is_ok(),
+                )
+            },
+        )?;
         let impact = crate::summarize(parsed);
         Ok(
             json!({"base":reply["base"],"candidate":reply["candidate"],"impact":impact,"binding":{

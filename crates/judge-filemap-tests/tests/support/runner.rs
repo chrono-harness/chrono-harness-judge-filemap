@@ -104,6 +104,16 @@ fn operation(header: &Value, q: &Value) -> Result<Value, String> {
 }
 #[cfg(not(verus_keep_ghost))]
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("prepare-command-v1") {
+        use std::os::unix::process::CommandExt;
+        // The test supplies the already prepared envelope on stdin.
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], std::env::var_os("EXPECTED_FILEMAP").unwrap());
+        assert_eq!(args[1], "cost-data-v1");
+        let error = Command::new(&args[0]).arg(&args[1]).exec();
+        panic!("cost query failed: {error}");
+    }
     let mut input = io::stdin().lock();
     let mut first = String::new();
     input.read_line(&mut first).unwrap();
@@ -154,6 +164,22 @@ fn main() {
         "run-command-v1" => {
             let path = std::path::Path::new(header["program"].as_str().unwrap());
             let name = path.file_name().unwrap().to_str().unwrap();
+            if header["args"][0] == "filemap-views" {
+                assert_eq!(header["args"], json!(["filemap-views"]));
+                assert_eq!(name, "chrono-judge-registration");
+                assert_eq!(header["timeout_seconds"], 30);
+                assert_eq!(header["output_limit_bytes"], 100000);
+                let request: Value =
+                    serde_json::from_slice(&std::fs::read("cost-request").unwrap()).unwrap();
+                assert_eq!(
+                    header["env"],
+                    request["observations"]["environment"]["effective"]
+                );
+                if std::path::Path::new("reject-command").exists() {
+                    eprintln!("delegation rejected");
+                    std::process::exit(9);
+                }
+            }
             assert!(matches!(
                 name,
                 "chrono-judge-registration" | "chrono-judge-mixed"
