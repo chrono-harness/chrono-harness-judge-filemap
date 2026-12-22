@@ -291,7 +291,7 @@ pub fn edges(r: &Endpoint) -> BTreeSet<Edge> {
 /// Pure declaration-level impact. External input records are compared, not retained input bytes.
 /// Callers must supply factual, complete DELTA; the judge entrypoint binds it to fixed Git objects.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f5cd0348b4192107460270969e5987ce1300825731b97b80aac905020a355c99 Join decoded endpoint registries and serialize findings from register_record_change, changed_edge, insert_edge_seeds, closure_for_bound_roots, ambiguity, edge_problem, reached_edge and report_tests.
+// verus-boundary 38111667968f96f366a051f7099e5266c5b17362606803d1c90c324f9984b4cb Join typed registrations and encode findings from record changes, file_source, edge seeds, closure, ambiguity, edge diagnostics and report_tests.
 pub fn produce(
     views: &Views,
     delta: &[Delta],
@@ -363,7 +363,8 @@ pub fn produce(
             .from
             .strip_prefix("file:")
             .map(|p| format!("/records/filemap/files/{}", records::escape(p)));
-        let declared_on_file = [base, candidate].iter().any(|r| {
+        let file = verified_graph::workflow_paths::file_source(file_record, |side| {
+            let r = [base, candidate][side];
             r.filemap()["files"].as_array().unwrap().iter().any(|f| {
                 format!("file:{}", f["path"].as_str().unwrap()) == e.from
                     && f["edges"].as_array().unwrap().iter().any(|row| {
@@ -371,7 +372,7 @@ pub fn produce(
                     })
             })
         });
-        let reference = workflow::reference(&workflow, e, file_record.filter(|_| declared_on_file));
+        let reference = workflow::reference(&workflow, e, file);
         verified_graph::insert_edge_seeds(&mut seeds, &graph::JsonSeedId, e, &reference);
     }
     let seeds: Vec<_> = seeds.into_iter().collect();

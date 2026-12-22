@@ -956,9 +956,9 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
         }
     }
     init_endpoints(&root);
-    fs::write(root.join("src.bin"), b"before").unwrap();
+    fs::write(root.join("src.bin"), br#"{"revision":"before"}"#).unwrap();
     let base = commit(&root);
-    fs::write(root.join("src.bin"), b"after").unwrap();
+    fs::write(root.join("src.bin"), br#"{"revision":"after"}"#).unwrap();
     let candidate = commit(&root);
     let delta = observed_delta(&root, &base, &candidate).unwrap();
     let endpoint = |commit: &str| json!({"root":root,"commit":commit,"tree":git(&root,&["rev-parse",&format!("{commit}^{{tree}}")])});
@@ -1170,6 +1170,130 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>()
     };
+    let plan = root.join(".git/mixed-plan");
+    let capture = root.join(".git/mixed-classify");
+    let closed = root.join(".git/reader-closed");
+    let document_query = json!({"base":["src.bin"],"candidate":["src.bin"]});
+    let mut projection = native_reply.clone();
+    let views = &mut projection["impact_views"];
+    // A candidate declaration makes the old blob eligible too. The second
+    // surface row must not replace the first row on either side.
+    let fields = json!([{"path":"src.bin","pointers":["/revision"]}]);
+    views["candidate"]["config"]["semantic_fields"] = fields.clone();
+    for side in ["base", "candidate"] {
+        let files = views[side]["filemap"]["files"].as_array_mut().unwrap();
+        let mut duplicate = files
+            .iter()
+            .find(|r| r["path"] == "src.bin")
+            .unwrap()
+            .clone();
+        duplicate["surface"] = json!("rule");
+        files.push(duplicate);
+    }
+    let blobs = || {
+        recorded()
+            .into_iter()
+            .filter(|q| q["op"] == "json-blob")
+            .collect::<Vec<_>>()
+    };
+    let blob = |side| json!({"op":"json-blob","endpoint":side,"path":"src.bin"});
+    let read_json =
+        |path: &std::path::Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+    fs::write(&reader, "record").unwrap();
+    fs::write(&plan, bytes(document_query.clone())).unwrap();
+    let projected = native(&request, &projection).unwrap();
+    assert_eq!(projected["impact"]["tests"], json!(["test:t"]));
+    assert_eq!(blobs(), [blob("base"), blob("candidate")]);
+    assert_eq!(
+        read_json(&root.join(".git/mixed-input")),
+        json!({"base":[],"candidate":fields,"delta":delta})
+    );
+    let actual = read_json(&capture);
+    assert_eq!(actual["before"], json!({"src.bin":{"revision":"before"}}));
+    assert_eq!(actual["after"], json!({"src.bin":{"revision":"after"}}));
+    for side in ["base", "candidate"] {
+        assert_eq!(actual[side]["surfaces"], json!({"src.bin":"product"}));
+    }
+    assert_eq!(actual["delta"], json!(delta));
+    assert_eq!(fs::read(&closed).unwrap(), b"eof");
+
+    // Use the registered candidate config instead of the Git blob at that path.
+    let mut registered = projection.clone();
+    registered["impact_views"]["candidate"]["effective_config_path"] = json!("src.bin");
+    fs::write(&log, "").unwrap();
+    native(&request, &registered).unwrap();
+    assert_eq!(blobs(), [blob("base")]);
+    assert_eq!(
+        read_json(&capture)["after"]["src.bin"],
+        registered["impact_views"]["candidate"]["config"]
+    );
+
+    let reply_file = root.join(".git/mixed-reply");
+    fs::write(&reply_file, br#"{"rule_paths":[],"rule_paths":[]}"#).unwrap();
+    let rejected = native(&request, &projection).unwrap();
+    assert_eq!(rejected["findings"][0]["code"], "E_WORKFLOW_INPUT");
+    assert!(
+        rejected["findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate JSON member rule_paths")
+    );
+    fs::remove_file(reply_file).unwrap();
+    fs::remove_file(&capture).unwrap();
+    for (fault, paths, reason, expected) in [
+        (
+            "record",
+            json!({"base":["src.bin","src.bin"],"candidate":["src.bin"]}),
+            "invalid document-paths-v1 reply for src.bin",
+            vec![blob("base")],
+        ),
+        (
+            "record",
+            json!({"base":["doc.txt"],"candidate":["src.bin"]}),
+            "invalid document-paths-v1 reply for doc.txt",
+            vec![],
+        ),
+        (
+            "record blob-error",
+            document_query.clone(),
+            "blob rejected at base",
+            vec![blob("base")],
+        ),
+        (
+            "record blob-error",
+            json!({"base":[],"candidate":["src.bin"]}),
+            "blob rejected at candidate",
+            vec![blob("candidate")],
+        ),
+        (
+            "record truncate",
+            document_query.clone(),
+            "E_PROTOCOL: incomplete Git facts response",
+            vec![blob("base")],
+        ),
+    ] {
+        fs::write(&reader, fault).unwrap();
+        fs::write(&log, "").unwrap();
+        fs::write(&plan, bytes(paths)).unwrap();
+        fs::write(&closed, "").unwrap();
+        assert_eq!(native(&request, &projection).unwrap_err(), reason);
+        assert_eq!(blobs(), expected);
+        assert!(!capture.exists());
+        if !fault.contains("truncate") {
+            assert_eq!(fs::read(&closed).unwrap(), b"eof");
+        }
+    }
+    fs::write(&plan, br#"{"base":[],"base":[],"candidate":[]}"#).unwrap();
+    assert!(
+        native(&request, &projection)
+            .unwrap_err()
+            .contains("duplicate JSON member base")
+    );
+    fs::write(&plan, b"{").unwrap();
+    assert!(native(&request, &projection).unwrap_err().contains("EOF"));
+    assert!(!capture.exists());
+    fs::remove_file(plan).unwrap();
+    fs::write(&log, "").unwrap();
     fs::write(&reader, "record").unwrap();
     let mut invalid = request.clone();
     invalid["base"]["tree"] = json!("0".repeat(40));
@@ -1538,6 +1662,75 @@ fn check_packed_cost(packed: &serde_json::Value, plain: &[u8], digest: &str) {
     assert_eq!(
         run(&request, "error")["result"]["Err"],
         "registration rejected"
+    );
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn cost_delegation_uses_first_file_and_checks_the_original_command_frame() {
+    use serde_json::json;
+    use std::fs;
+    let fixture = CostQuery::new();
+    let root = fixture.root.path();
+    let name = "chrono-judge-registration";
+    fs::create_dir(root.join("other")).unwrap();
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_chrono-test-registration"),
+        root.join("other").join(name),
+    )
+    .unwrap();
+    let protocol = json!({"timeout_seconds":30,"stdout_limit_bytes":100000});
+    let mut request = fixture.request(&json!({"delta":[]}));
+    let run = |req: &serde_json::Value| fixture.query("cost-inputs-v1", req, &protocol, "error");
+    let path = "/observations/environment/effective/PATH";
+    *request.pointer_mut(path).unwrap() = json!("missing");
+    assert_eq!(
+        run(&request)["result"]["Err"],
+        "executable not found: chrono-judge-registration"
+    );
+    assert!(!root.join("selected-program").exists());
+    for (search, dir) in [("missing:other:bin", "other"), ("bin:other", "bin")] {
+        *request.pointer_mut(path).unwrap() = json!(search);
+        assert_eq!(run(&request)["result"]["Err"], "registration rejected");
+        assert_eq!(
+            fs::read(root.join("selected-program")).unwrap(),
+            root.join(dir).join(name).as_os_str().as_encoded_bytes()
+        );
+    }
+    let frame = root.join("command-frame");
+    for (code, stdout, stderr, body, reason) in [
+        (
+            9,
+            1,
+            0,
+            b"".as_slice(),
+            "E_PROTOCOL: command stream lengths differ",
+        ),
+        (0, 0, 0, b"x", "E_PROTOCOL: command stream lengths differ"),
+        (9, 3, 2, b"out \n", "filemap-views exited 9"),
+        (9, 3, 4, b"outbad\n", "bad"),
+        (9, 0, 1, b"\xff", "invalid utf-8"),
+    ] {
+        let mut bytes = serde_json::to_vec(
+            &json!({"exit_code":code,"stdout_length":stdout,"stderr_length":stderr}),
+        )
+        .unwrap();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(body);
+        fs::write(&frame, bytes).unwrap();
+        let out = run(&request);
+        assert!(
+            out["result"]["Err"].as_str().unwrap().starts_with(reason),
+            "{out}"
+        );
+        assert_eq!(out["outputs"], json!({}));
+    }
+    fs::write(frame, b"{}\n").unwrap();
+    assert!(
+        run(&request)["result"]["Err"]
+            .as_str()
+            .unwrap()
+            .contains("missing field")
     );
 }
 

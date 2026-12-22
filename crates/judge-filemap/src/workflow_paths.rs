@@ -51,6 +51,41 @@ pub fn migration_applies(
         && matches!(to, Some(version) if version == after) && has_test
 }
 
+/// Only compare normalized values when both records still name the same file.
+pub(crate) fn stability_changed<T, F: FnOnce(T, T) -> bool>(
+    before: Option<(&str, T)>, after: Option<(&str, T)>, equal: F,
+) -> (changed: bool)
+    requires forall|p: &str, q: &str, a: T, b: T| before == Some((p, a)) && after == Some((q, b))
+        && p@ == q@ ==> equal.requires((a,b)),
+    ensures match (before, after) {
+        (None, None) => !changed,
+        (Some((p, a)), Some((q, b))) =>
+            if p@ == q@ { equal.ensures((a,b), !changed) } else { changed },
+        _ => changed,
+    },
+{
+    match (before, after) {
+        (None, None) => false,
+        (Some((p, a)), Some((q, b))) => p != q || !equal(a,b),
+        _ => true,
+    }
+}
+
+/// A file-shaped edge from a workflow alone must keep its workflow reference.
+pub(crate) fn file_source<T, F: Fn(usize) -> bool>(record: Option<T>, declared: F) -> (out: Option<T>)
+    requires record is Some ==> declared.requires((0usize,)) && declared.requires((1usize,)),
+    ensures match record {
+        None => out == None,
+        Some(value) => (declared.ensures((0usize,), true) && out == Some(value))
+            || (declared.ensures((0usize,), false) &&
+                ((declared.ensures((1usize,), true) && out == Some(value))
+                || (declared.ensures((1usize,), false) && out == None))),
+    },
+{
+    let value = record?;
+    if declared(0) || declared(1) { Some(value) } else { None }
+}
+
 pub fn stability_paths<K: Ord + Copy>(
     delta: &BTreeSet<K>, declared: &[K], registry: K, record_changed: bool,
 ) -> (paths: BTreeSet<K>)

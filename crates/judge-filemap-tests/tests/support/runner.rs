@@ -59,6 +59,11 @@ fn operation(header: &Value, q: &Value) -> Result<Value, String> {
     let which = q["endpoint"].as_str().unwrap_or("base");
     let oid = header[which].as_str().unwrap();
     match q["op"].as_str().unwrap() {
+        "json-blob" => {
+            let path = q["path"].as_str().unwrap();
+            serde_json::from_slice(&git(&["show", &format!("{oid}:{path}")])?)
+                .map_err(|e| e.to_string())
+        }
         "verify-tree" => Ok(json!(
             String::from_utf8(git(&["rev-parse", &format!("{oid}^{{tree}}")])?)
                 .unwrap()
@@ -149,6 +154,11 @@ fn main() {
                         .unwrap();
                     writeln!(log, "{q}").unwrap();
                 }
+                if q["op"] == "json-blob" && faults.contains("truncate") {
+                    print!("{{");
+                    io::stdout().flush().unwrap();
+                    return;
+                }
                 let response = if q["op"] == "observation" {
                     observations += 1;
                     if refuse_final_observation(observations, faults.contains("observation")) {
@@ -165,6 +175,11 @@ fn main() {
                     } else {
                         Ok(Value::Null)
                     }
+                } else if q["op"] == "json-blob" && faults.contains("blob-error") {
+                    Err(format!(
+                        "blob rejected at {}",
+                        q["endpoint"].as_str().unwrap()
+                    ))
                 } else if q["op"] == "registry-snapshot" && faults.contains("snapshot") {
                     Err(format!(
                         "snapshot rejected at {}",
@@ -176,6 +191,9 @@ fn main() {
                 println!("{}", serde_json::to_string(&response).unwrap());
                 io::stdout().flush().unwrap();
             }
+            if faults.contains("record") {
+                std::fs::write(".git/reader-closed", b"eof").unwrap();
+            }
             if faults.contains("close") {
                 std::process::exit(9);
             }
@@ -186,6 +204,7 @@ fn main() {
             if header["args"][0] == "filemap-views" {
                 assert_eq!(header["args"], json!(["filemap-views"]));
                 assert_eq!(name, "chrono-judge-registration");
+                std::fs::write("selected-program", path.as_os_str().as_encoded_bytes()).unwrap();
                 assert_eq!(header["timeout_seconds"], 30);
                 assert_eq!(header["output_limit_bytes"], 100000);
                 let request: Value =
@@ -198,6 +217,16 @@ fn main() {
                     eprintln!("delegation rejected");
                     std::process::exit(9);
                 }
+                if let Ok(frame) = std::fs::read("command-frame") {
+                    io::copy(&mut input, &mut io::sink()).unwrap();
+                    io::stdout().write_all(&frame).unwrap();
+                    return;
+                }
+            }
+            if name == "chrono-judge-mixed" {
+                assert_eq!(header["env"], json!({}));
+                assert_eq!(header["timeout_seconds"], 30);
+                assert_eq!(header["output_limit_bytes"], 8388608);
             }
             assert!(matches!(
                 name,
