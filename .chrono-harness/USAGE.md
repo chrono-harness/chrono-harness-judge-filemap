@@ -16,7 +16,11 @@ mise run harness-setup
 
 At the start of a task run `mise run harness-setup` to install selected tools and refresh the root guide. After success reread [AGENTS.md](../AGENTS.md), the alias for CLAUDE.md. If installation fails, check platform support, the download diagnostic and the pinned checksum. A failed rule download preserves the existing instructions. Restore connectivity and repeat setup.
 
-The default `pinned` policy uses the [mise recipe](../.config/mise/conf.d/chrono-harness.toml). In [template answers](template-answers.yml), `tool_versions` selects stable, preview or an exact tag per tool. To temporarily install each selected organization tool's latest preview, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Substitute `stable` or an exact `v` tag as needed. Run ordinary setup to restore repository choices. [CI installation](ci/install.sh) uses registered check tools. Branches, tags and detached HEAD follow the same rules.
+Ordinary setup selects the latest public stable release of each chosen organization command. It checks the installed files, writes versions and platform digests to `.chrono-harness/state/tool-selection/versions.toml` and links registered commands in `.chrono-harness/bin/`. Rust and Verus stay paired in the [mise recipe](../.config/mise/conf.d/chrono-harness.toml).
+
+For a per-command exception, set `tool_versions` in the [template answers](template-answers.yml) and sync the [installer request](installer/request.json). For one run, use `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. You can substitute `stable` or an exact `v` tag. If selection fails before the receipt is published, the previous selection remains available. Correct the input and run ordinary setup to restore repository choices. Branches, tags and detached HEAD follow the same rules.
+
+[CI installation](ci/install.sh) uses [fixed Action outputs](ci/fixed-components/action.yml) and registered recipes. Dependabot proposes Action updates separately. Check the run evidence for the versions that judged a PR.
 
 <a id="本仓验证"></a>
 ## Verify a change
