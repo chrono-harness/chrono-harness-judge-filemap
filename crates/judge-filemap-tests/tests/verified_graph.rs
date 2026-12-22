@@ -1170,6 +1170,21 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>()
     };
+    let run_cli = |operation: &str, input: Value| {
+        use std::process::{Command, Stdio};
+        let executable = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"))
+            .with_file_name("chrono-judge-filemap");
+        let mut child = Command::new(executable)
+            .current_dir(&root)
+            .arg(operation)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        child.wait_with_output().unwrap()
+    };
     let plan = root.join(".git/mixed-plan");
     let capture = root.join(".git/mixed-classify");
     let closed = root.join(".git/reader-closed");
@@ -1227,6 +1242,46 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
         read_json(&capture)["after"]["src.bin"],
         registered["impact_views"]["candidate"]["config"]
     );
+
+    let roles = ["config", "judges", "projects", "filemap", "workflow"];
+    for (before, after) in roles.into_iter().zip(roles.into_iter().rev()) {
+        let mut input = projection.clone();
+        for (side, role) in [("base", before), ("candidate", after)] {
+            let view = &mut input["impact_views"][side];
+            // Make each successive role collide with every earlier role.
+            view["effective_config_path"] = json!("src.bin");
+            for name in roles.into_iter().skip(1) {
+                if role == "config" {
+                    break;
+                }
+                view["config"]["registries"][name] = json!("src.bin");
+                if name == role {
+                    break;
+                }
+            }
+        }
+        fs::write(&log, "").unwrap();
+        fs::write(&capture, b"").unwrap();
+        let cli = run_cli(
+            "native-impact-v1",
+            json!({
+                "request":request,"native_request_id":"linux-filemap","registration":input
+            }),
+        );
+        assert!(cli.status.success() && cli.stderr.is_empty(), "{cli:?}");
+        let result: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(result["impact"]["tests"], json!(["test:t"]));
+        assert!(blobs().is_empty());
+        let classified = read_json(&capture);
+        assert_eq!(
+            classified["before"]["src.bin"],
+            input["impact_views"]["base"][before]
+        );
+        assert_eq!(
+            classified["after"]["src.bin"],
+            input["impact_views"]["candidate"][after]
+        );
+    }
 
     let reply_file = root.join(".git/mixed-reply");
     fs::write(&reply_file, br#"{"rule_paths":[],"rule_paths":[]}"#).unwrap();
@@ -1330,21 +1385,6 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
     fs::write(&reply, "trace").unwrap();
     let merged = json!({"binding":"same","processes":["before","remote","after"]});
     let local = json!({"binding":"same","processes":["before","after"]});
-    let run_cli = |operation: &str, input: Value| {
-        use std::process::{Command, Stdio};
-        let executable = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"))
-            .with_file_name("chrono-judge-filemap");
-        let mut child = Command::new(executable)
-            .current_dir(&root)
-            .arg(operation)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
-        child.wait_with_output().unwrap()
-    };
     let query_cli = || {
         run_cli(
             "endpoint-tests",
@@ -1877,6 +1917,123 @@ fn cost_preparation_binds_prior_impacts_and_registration_reply() {
             query("cost-inputs-v1", &incomplete, &limits, "error"),
             json!({"request_id":"cost-check","outputs":{},"result":{"Err":reason}})
         );
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn changed_file_references_require_the_same_path_kind_and_target() {
+    use serde_json::json;
+    for side in ["base", "candidate"] {
+        for (path, kind, target, exact) in [
+            ("doc.txt", "test-execution", "test:t", true),
+            ("src.bin", "test-execution", "test:t", false),
+            ("doc.txt", "compile", "test:t", false),
+            ("doc.txt", "test-execution", "test:other", false),
+        ] {
+            let mut views = support::views("standard", "standard");
+            let r = if side == "base" {
+                &mut views.base
+            } else {
+                &mut views.candidate
+            };
+            r.workflow["stability"] = json!([{"id":"doc","paths":["doc.txt"],"tests":["t"]}]);
+            let row = r.filemap["files"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["path"] == path)
+                .unwrap();
+            row["edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"kind":kind,"to":target}));
+            let (impact, _) = chrono_judge_filemap::produce(
+                &views,
+                &[support::delta("doc.txt")],
+                support_classification::reply(&["doc.txt"]),
+            );
+            let sources: Vec<_> = impact
+                .seed_causes
+                .iter()
+                .filter(|seed| seed.node == "file:doc.txt" && seed.reason == "edge-change")
+                .map(|seed| seed.reference.as_str())
+                .collect();
+            assert_eq!(
+                sources.contains(&"/impact/workflow/requirements/0"),
+                !exact,
+                "{side} {path} {kind} {target} {sources:?}"
+            );
+            assert_eq!(
+                sources.contains(&"/records/filemap/files/doc.txt"),
+                path == "doc.txt"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn relocated_stability_combines_both_registries_and_only_enabled_rule_paths() {
+    use serde_json::json;
+    let old = ".chrono-harness/workflow.json";
+    let new = ".chrono-harness/next.json";
+    for (base, candidate) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut views = support::views("standard", "standard");
+        for (r, enabled) in [(&mut views.base, base), (&mut views.candidate, candidate)] {
+            r.workflow["stability"] = json!([{"id":"hold","paths":["doc.txt"],"tests":["t"]}]);
+            r.workflow["semantic_changes_require_integration"] = json!(enabled);
+            r.workflow["integration"]["tests"] = json!(["t"]);
+            r.workflow["migrations"] =
+                json!([{"id":"convert","from_version":1,"to_version":2,"test":"t"}]);
+        }
+        let run = |views: &chrono_judge_filemap::registration::Views| {
+            chrono_judge_filemap::produce(
+                views,
+                &[support::delta("src.bin")],
+                Ok(json!({"rule_paths":["src.bin","src.bin"]})),
+            )
+            .0
+            .workflow
+        };
+        let unchanged = run(&views);
+        assert_eq!(unchanged["integration_required"], base || candidate);
+        assert_eq!(
+            unchanged["requirements"].as_array().unwrap().len(),
+            if base || candidate { 2 } else { 0 }
+        );
+        views.candidate.config["registries"]["workflow"] = json!(new);
+        for version in [1, 2] {
+            views
+                .candidate
+                .original_schemas
+                .insert("workflow".into(), (new.into(), version));
+            let selection = run(&views);
+            let paths = if base || candidate {
+                json!([new, old, "src.bin"])
+            } else {
+                json!([new, old])
+            };
+            assert_eq!(selection["trigger_paths"], paths);
+            let rows = selection["requirements"].as_array().unwrap();
+            let migrations = if version == 2 { 2 } else { 0 };
+            assert_eq!(rows.len(), migrations + 4);
+            for (i, side, registry) in [(0, "base", old), (1, "candidate", new)] {
+                if migrations > 0 {
+                    assert_eq!(rows[i]["reason"], "schema-migration");
+                    assert_eq!(rows[i]["endpoint"], side);
+                    assert_eq!(rows[i]["trigger_paths"], json!([new, old]));
+                }
+                let stability = &rows[migrations + i];
+                assert_eq!(stability["reason"], "stability");
+                assert_eq!(stability["endpoint"], side);
+                assert_eq!(stability["trigger_paths"], json!([registry]));
+                let integration = &rows[migrations + 2 + i];
+                assert_eq!(integration["reason"], "integration");
+                assert_eq!(integration["endpoint"], side);
+                assert_eq!(integration["trigger_paths"], paths);
+            }
+        }
     }
 }
 
@@ -5309,8 +5466,48 @@ fn scoped_unit_binds_disconnected_declarations_and_preserves_reached_witnesses()
 
     let (original, findings) = run("standard", "standard", &[delta("src.bin")]);
     assert!(findings.is_empty());
+    use sha2::{Digest, Sha256};
+    let digest = |i: &chrono_judge_filemap::Impact| {
+        let bytes = serde_json::to_vec(&(&i.records, &i.nodes, &i.edges)).unwrap();
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let full_digest = digest(&original);
     let mut scoped = original.clone();
     scope_impact(&mut scoped).unwrap();
+    assert_eq!(scoped.inventory_sha256.as_ref().unwrap(), &full_digest);
+    assert_ne!(digest(&scoped), full_digest);
+    for name in original.nodes.keys() {
+        assert_eq!(
+            scoped.nodes.contains_key(name),
+            original.closure.reached.contains_key(name)
+        );
+    }
+    let expected_edges: Vec<_> = original
+        .edges
+        .iter()
+        .filter(|row| original.closure.reached.contains_key(&row.edge.from))
+        .collect();
+    assert_eq!(
+        serde_json::to_value(&scoped.edges).unwrap(),
+        serde_json::to_value(expected_edges).unwrap()
+    );
+    for (name, pair) in &original.records {
+        let reached = [&pair.base, &pair.candidate]
+            .into_iter()
+            .flatten()
+            .any(|r| {
+                r.targets
+                    .iter()
+                    .any(|name| original.closure.reached.contains_key(name))
+            });
+        assert_eq!(
+            scoped.records.contains_key(name),
+            reached || original.changes.iter().any(|c| &c.record == name)
+        );
+    }
     assert_eq!(scoped.inventory_sha256.as_ref().unwrap().len(), 64);
     assert_eq!(scoped.tests, original.tests);
     assert!(scoped.nodes.contains_key("file:src.bin"));

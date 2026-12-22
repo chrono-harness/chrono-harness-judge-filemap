@@ -22,6 +22,78 @@ fn after_check<T, F: FnOnce() -> Result<T, String>>(
     run()
 }
 
+/// Hash the original three tables before consuming any of them. On failure
+/// none of the update callbacks needs to be callable.
+fn scope_tables<R, N, E, H, W, FR, FN, FE>(
+    records: R, nodes: N, edges: E, hash: H, write: W, trim_records: FR, trim_nodes: FN, trim_edges: FE,
+) -> (out: Result<(), String>)
+    where H: FnOnce(&R, &N, &E) -> Result<String, String>,
+        W: FnOnce(String), FR: FnOnce(R), FN: FnOnce(N), FE: FnOnce(E),
+    requires
+        hash.requires((&records, &nodes, &edges)),
+        forall|d: String| hash.ensures((&records, &nodes, &edges), Ok(d)) ==>
+            write.requires((d,)) && trim_records.requires((records,))
+            && trim_nodes.requires((nodes,)) && trim_edges.requires((edges,)),
+    ensures match out {
+        Err(e) => hash.ensures((&records, &nodes, &edges), Err(e)),
+        Ok(()) => (exists|d: String| hash.ensures((&records, &nodes, &edges), Ok(d))
+                && write.ensures((d,), ()))
+            && trim_records.ensures((records,), ()) && trim_nodes.ensures((nodes,), ())
+            && trim_edges.ensures((edges,), ()),
+    },
+{
+    let digest = hash(&records, &nodes, &edges)?;
+    write(digest);
+    trim_records(records);
+    trim_nodes(nodes);
+    trim_edges(edges);
+    Ok(())
+}
+
+fn reached_target<'a, K: Ord, F: Fn(&'a K) -> bool>(
+    targets: &'a std::collections::BTreeSet<K>, reached: F,
+) -> (found: bool)
+    requires vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        vstd::std_specs::btree::btree_set_wf(targets),
+        forall|k: K| targets@.contains(k) ==> reached.requires((&k,)),
+    ensures if found { exists|k: K| targets@.contains(k) && reached.ensures((&k,), true) }
+        else { forall|k: K| targets@.contains(k) ==> reached.ensures((&k,), false) },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut iter = targets.iter();
+    assert(vstd::std_specs::iter::IteratorSpec::remaining(&iter).unref().to_set() == targets@);
+    loop
+        invariant
+            forall|k: K| targets@.contains(k) ==> reached.requires((&k,)),
+            forall|k: K| vstd::std_specs::iter::IteratorSpec::remaining(&iter).unref().to_set().contains(k)
+                ==> targets@.contains(k),
+            forall|k: K| targets@.contains(k) ==>
+                reached.ensures((&k,), false) || vstd::std_specs::iter::IteratorSpec::remaining(&iter).unref().to_set().contains(k),
+        decreases vstd::std_specs::iter::IteratorSpec::remaining(&iter).len(),
+    {
+        let ghost rest = vstd::std_specs::iter::IteratorSpec::remaining(&iter);
+        let Some(key) = iter.next() else {
+            assert(rest.unref().to_set() =~= Set::<K>::empty());
+            return false;
+        };
+        assert(rest.unref()[0] == *key);
+        assert(rest.unref().to_set().contains(*key));
+        assert(targets@.contains(*key));
+        if reached(key) { return true; }
+        proof {
+            let tail = vstd::std_specs::iter::IteratorSpec::remaining(&iter);
+            assert forall|k: K| rest.unref().contains(k) implies k == *key || tail.unref().contains(k) by {
+                let i = choose|i:int| 0 <= i < rest.len() && rest.unref()[i] == k;
+                if i > 0 { assert(tail.unref()[i-1] == k); }
+            }
+            assert forall|k: K| tail.unref().contains(k) implies rest.unref().contains(k) by {
+                let i = choose|i:int| 0 <= i < tail.len() && tail.unref()[i] == k;
+                assert(rest.unref()[i+1] == k);
+            }
+        }
+    }
+}
+
 /// An unscoped request keeps the original inventory intact.
 fn project_impact<T, F: FnOnce(T) -> Result<T, String>>(
     scoped: bool, impact: T, project: F,
@@ -211,34 +283,38 @@ pub struct Impact {
 /// Keep the witnesses a unit acts on. Offline collection repeats this operation
 /// against its fixed endpoints, including the digest of the complete inventory.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a3d9ce0b198b41ed5b0f8dd80e98c293fc6aa51cfd6bbd299614e0dcf95c0017 Hash the canonical Serde inventory and project records selected by keep_record and reached BTreeMap membership.
+// verus-boundary 4574582882d710fda1881f0e21cbcc586cd98da5822ec07df5429acf58dec51e Serialize the original Serde tables and apply scope_tables with reached_target, keep_record and native reached-key membership.
 pub fn scope_impact(impact: &mut Impact) -> Result<(), String> {
     use sha2::{Digest, Sha256};
 
-    let mut inventory = digest_io::IoWrapper(Sha256::new());
-    serde_json::to_writer(
-        &mut inventory,
-        &(&impact.records, &impact.nodes, &impact.edges),
-    )
-    .map_err(|error| error.to_string())?;
-    impact.inventory_sha256 = Some(hex::encode(inventory.0.finalize()));
-
     let reached = &impact.closure.reached;
-    let changes: BTreeSet<_> = impact.changes.iter().map(|change| &change.record).collect();
-    impact.records.retain(|id, pair| {
-        let targets =
-            |record: &Record| record.targets.iter().any(|node| reached.contains_key(node));
-        verified_graph::keep_record(
-            changes.contains(id),
-            pair.base.as_ref().is_some_and(targets),
-            pair.candidate.as_ref().is_some_and(targets),
-        )
-    });
-    impact.nodes.retain(|node, _| reached.contains_key(node));
-    impact
-        .edges
-        .retain(|row| reached.contains_key(&row.edge.from));
-    Ok(())
+    scope_tables(
+        &mut impact.records,
+        &mut impact.nodes,
+        &mut impact.edges,
+        |records, nodes, edges| {
+            let mut inventory = digest_io::IoWrapper(Sha256::new());
+            serde_json::to_writer(&mut inventory, &(records, nodes, edges))
+                .map_err(|error| error.to_string())?;
+            Ok(hex::encode(inventory.0.finalize()))
+        },
+        |digest| impact.inventory_sha256 = Some(digest),
+        |records| {
+            let changes: BTreeSet<_> = impact.changes.iter().map(|change| &change.record).collect();
+            records.retain(|id, pair| {
+                let targets = |record: &Record| {
+                    reached_target(&record.targets, |node| reached.contains_key(node))
+                };
+                verified_graph::keep_record(
+                    changes.contains(id),
+                    pair.base.as_ref().is_some_and(targets),
+                    pair.candidate.as_ref().is_some_and(targets),
+                )
+            });
+        },
+        |nodes| nodes.retain(|node, _| reached.contains_key(node)),
+        |edges| edges.retain(|row| reached.contains_key(&row.edge.from)),
+    )
 }
 
 /// Decode the complete public impact before projecting fields used by projects and costs.
@@ -291,7 +367,7 @@ pub fn edges(r: &Endpoint) -> BTreeSet<Edge> {
 /// Pure declaration-level impact. External input records are compared, not retained input bytes.
 /// Callers must supply factual, complete DELTA; the judge entrypoint binds it to fixed Git objects.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 38111667968f96f366a051f7099e5266c5b17362606803d1c90c324f9984b4cb Join typed registrations and encode findings from record changes, file_source, edge seeds, closure, ambiguity, edge diagnostics and report_tests.
+// verus-boundary 354c0a94dcabe41febe34b0e6b4b55b850d14a8f3552a682806be0f60c0d155b Adapt typed registrations to file_source and declares_edge, record and edge seeds, closure and report_tests. Encode findings and witnesses.
 pub fn produce(
     views: &Views,
     delta: &[Delta],
@@ -358,20 +434,39 @@ pub fn produce(
     ae.extend(workflow::edges(&workflow, "base"));
     be.extend(workflow::edges(&workflow, "candidate"));
     let edges = graph::union(&ae, &be);
-    for e in edges.iter().filter_map(verified_graph::changed_edge) {
-        let file_record = e
-            .from
-            .strip_prefix("file:")
-            .map(|p| format!("/records/filemap/files/{}", records::escape(p)));
-        let file = verified_graph::workflow_paths::file_source(file_record, |side| {
-            let r = [base, candidate][side];
-            r.filemap()["files"].as_array().unwrap().iter().any(|f| {
-                format!("file:{}", f["path"].as_str().unwrap()) == e.from
-                    && f["edges"].as_array().unwrap().iter().any(|row| {
-                        row["to"] == e.to && row["kind"] == serde_json::to_value(e.kind).unwrap()
+    // Borrow each endpoint's file declarations only when a changed file edge needs them.
+    let declarations = [base, candidate].map(|r| {
+        std::cell::LazyCell::new(move || {
+            r.filemap()["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|file| {
+                    let path = file["path"].as_str().unwrap();
+                    file["edges"].as_array().unwrap().iter().map(move |row| {
+                        (
+                            path,
+                            row["kind"].as_str().unwrap(),
+                            row["to"].as_str().unwrap(),
+                        )
                     })
-            })
-        });
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    for e in edges.iter().filter_map(verified_graph::changed_edge) {
+        let file = verified_graph::workflow_paths::file_source(
+            e.from.strip_prefix("file:"),
+            |side, path| {
+                verified_graph::workflow_paths::declares_edge(
+                    &declarations[side],
+                    path,
+                    e.kind.wire_name(),
+                    &e.to,
+                )
+            },
+        )
+        .map(|p| format!("/records/filemap/files/{}", records::escape(p)));
         let reference = workflow::reference(&workflow, e, file);
         verified_graph::insert_edge_seeds(&mut seeds, &graph::JsonSeedId, e, &reference);
     }
