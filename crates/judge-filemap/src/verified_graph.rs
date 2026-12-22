@@ -3388,6 +3388,8 @@ pub proof fn predecessor_chain_valid(rows: Seq<Predecessor>, node: Seq<u8>, budg
     },
     decreases budget,
 {
+    // Path validity only needs the observed parent, not the lookup implementation.
+    hide(predecessor_at);
     reveal(predecessor_chain);
     if budget > 0 {
         if let Some(row) = predecessor_at(rows, node) {
