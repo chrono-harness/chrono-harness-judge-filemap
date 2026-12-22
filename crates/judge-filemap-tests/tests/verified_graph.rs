@@ -3562,8 +3562,10 @@ fn edge_kind_parser_rejects_noncanonical_names() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn named_slots_keep_parallel_edges_cycles_and_root_positions() {
-    broadcast use {policy::name_members_membership};
-    proof {
+    let names: Vec<&str> = vec!["", "a", "根"];
+    assert(names@[0].spec_bytes() == Seq::<u8>::empty()
+        && names@[1].spec_bytes() == seq![97u8]
+        && names@[2].spec_bytes() == seq![230u8, 160, 185]) by {
         reveal_strlit("");
         reveal_strlit("a");
         reveal_strlit("根");
@@ -3572,10 +3574,6 @@ fn named_slots_keep_parallel_edges_cycles_and_root_positions() {
         assert(vstd::utf8::encode_scalar(26681) == seq![230u8, 160, 185]) by (compute);
         reveal_with_fuel(vstd::utf8::encode_utf8, 3);
     }
-    let names: Vec<&str> = vec!["", "a", "根"];
-    assert(names@[0].spec_bytes() == Seq::<u8>::empty());
-    assert(names@[1].spec_bytes() == seq![97u8]);
-    assert(names@[2].spec_bytes() == seq![230u8, 160, 185]);
     proof {
         assert forall|i: int, j: int| 0 <= i < j < names.len()
             implies policy::byte_lt(#[trigger] names@[i].spec_bytes(), #[trigger] names@[j].spec_bytes()) by {
@@ -3584,7 +3582,9 @@ fn named_slots_keep_parallel_edges_cycles_and_root_positions() {
     }
     let rows: Vec<Vec<&str>> = vec![vec!["a", "a", ""], vec![""], vec![]];
     let roots: Vec<&str> = vec!["根", "", "根"];
-    assert(policy::graph_names_present(names@, rows@, roots@));
+    assert(policy::graph_names_present(names@, rows@, roots@)) by {
+        broadcast use {policy::name_members_membership};
+    }
     let found = policy::index_names(&names, &rows, &roots);
     assert(found.is_some());
     let mapped = found.unwrap();
