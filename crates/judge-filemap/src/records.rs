@@ -9,6 +9,85 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Reuse the first equivalent operation, extending the table only on a miss.
+fn operation_slot<T: Copy, F: Fn(T) -> bool>(others: &mut Vec<T>, value: T, same: F)
+    -> (slot: usize)
+    requires forall|i: int| 0 <= i < old(others).len() ==> same.requires((#[trigger] old(others)@[i],)),
+    ensures
+        slot <= old(others).len(),
+        forall|i: int| 0 <= i < slot ==> same.ensures((#[trigger] old(others)@[i],), false),
+        if slot < old(others).len() {
+            final(others)@ == old(others)@ && same.ensures((old(others)@[slot as int],), true)
+        } else { final(others)@ == old(others)@.push(value) },
+{
+    for i in 0..others.len()
+        invariant
+            others@ == old(others)@,
+            forall|j: int| 0 <= j < others.len() ==> same.requires((#[trigger] others@[j],)),
+            forall|j: int| 0 <= j < i ==> same.ensures((#[trigger] others@[j],), false),
+    {
+        if same(others[i]) { return i; }
+    }
+    let slot = others.len();
+    others.push(value);
+    slot
+}
+
+pub open spec fn escaped(s: Seq<char>) -> Seq<char>
+    decreases s.len(),
+{
+    if s.len() == 0 { Seq::empty() } else {
+        escaped(s.drop_last()) + if s.last() == '~' { seq!['~', '0'] }
+            else if s.last() == '/' { seq!['~', '1'] } else { seq![s.last()] }
+    }
+}
+
+pub fn escape(s: &str) -> (out: String)
+    ensures out@ == escaped(s@),
+{
+    let mut out = String::new();
+    for c in it: s.chars()
+        invariant it.seq() == s@, out@ == escaped(s@.take(it.index())),
+    {
+        proof {
+            assert(s@.take(it.index()+1) =~= s@.take(it.index()).push(c));
+            assert(s@.take(it.index()+1).drop_last() =~= s@.take(it.index()));
+            reveal_with_fuel(escaped, 2);
+        }
+        if c == '~' { out.push('~'); out.push('0'); }
+        else if c == '/' { out.push('~'); out.push('1'); }
+        else { out.push(c); }
+    }
+    assert(s@.take(s@.len() as int) =~= s@);
+    out
+}
+
+/// Rules without a target kind affect the registration document itself.
+fn record_target<'a>(kind: Option<&'a str>, id: &'a str, document: &'a str)
+    -> (out: (&'a str, &'a str))
+    ensures out == match kind { Some(k) => (k, id), None => ("file", document) },
+{
+    match kind { Some(k) => (k, id), None => ("file", document) }
+}
+
+/// The optional setting is reported at the containing object when absent.
+fn setting_pointer(section: &str, field: &str, present: bool) -> (out: String)
+    ensures out@ == if present { "/"@ + section@ + "/"@ + field@ } else { "/"@ + section@ },
+{
+    use vstd::string::StringExecFns;
+    let path = "/".to_owned().concat(section);
+    if present { path.concat("/").concat(field) } else { path }
+}
+
+fn eligible_owners<T>(project: T, script: T, has_project: bool, has_script: bool)
+    -> (out: [Option<T>; 2])
+    ensures out[0] == (if has_project { Some(project) } else { None }),
+        out[1] == (if has_script { Some(script) } else { None }),
+{
+    [if has_project { Some(project) } else { None },
+        if has_script { Some(script) } else { None }]
+}
+
 /// Only a physical FILEMAP file row may carry a fragment locator.
 pub fn file_locator<T>(scope: &str, collection: &str, locator: Option<T>) -> (out: Option<T>)
     ensures out == if scope@ == "filemap"@ && collection@ == "files"@ { locator } else { None },
@@ -313,6 +392,171 @@ pub mod target_policy {
     pub fn insert_inventory(plain: bool, collision: bool, clean: bool) -> (yes: bool)
         ensures yes == (plain && !collision && clean),
     { plain && !collision && clean }
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum Format { Full, Targets }
+
+    pub(crate) enum Wire { Full, Plain, Index(usize) }
+
+    /// Full inventories do not pay for a second traversal of their targets.
+    pub(crate) fn wire_format<F: FnOnce() -> usize>(scoped: bool, nodes: usize, measure: F) -> (out: Wire)
+        requires scoped || nodes < 4096 ==> measure.requires(()),
+        ensures if !scoped && nodes >= 4096 { out is Full }
+            else { exists|n: usize| #[trigger] measure.ensures((), n)
+                && out == (if scoped && 1048576 <= n <= BOUND { Wire::Index(n) } else { Wire::Plain }) },
+    {
+        if full_index(scoped, nodes) { return Wire::Full; }
+        let n = measure();
+        if try_index(scoped, n) { Wire::Index(n) } else { Wire::Plain }
+    }
+
+    pub(crate) fn read_rows<V, T, E, I: FnOnce(V) -> Result<T, E>, P: FnOnce(V) -> Result<T, E>>(
+        value: V, indexed: bool, expand: I, plain: P,
+    ) -> (out: Result<T, E>)
+        requires indexed ==> expand.requires((value,)), !indexed ==> plain.requires((value,)),
+        ensures if indexed { expand.ensures((value,), out) } else { plain.ensures((value,), out) },
+    {
+        if indexed { expand(value) } else { plain(value) }
+    }
+
+    pub(crate) fn encode_full<F: FnOnce() -> Result<Vec<u8>, String>>(
+        raw: usize, compress: F,
+    ) -> (out: Result<Vec<u8>, String>)
+        requires raw <= BOUND ==> compress.requires(()),
+        ensures if raw > BOUND {
+            out matches Err(e) && e@ == "full inventory exceeds decoded bound"@
+        } else {
+            match out {
+                Ok(bytes) => compress.ensures((), Ok(bytes)) && 2 * bytes.len() <= BOUND,
+                Err(e) => compress.ensures((), Err(e)) || (e@ == "oversized full inventory"@
+                    && exists|bytes: Vec<u8>| #[trigger] compress.ensures((), Ok(bytes)) && 2 * bytes.len() > BOUND),
+            }
+        },
+    {
+        if !complete_index(raw, 0) { return Err("full inventory exceeds decoded bound".to_owned()); }
+        let packed = compress()?;
+        if !complete_index(add_cost(packed.len(), packed.len()), 0) {
+            return Err("oversized full inventory".to_owned());
+        }
+        Ok(packed)
+    }
+
+    /// The encoded bound precedes inflation. Reject trailing members before JSON parsing.
+    pub(crate) fn read_payload<F: FnOnce() -> Result<(Vec<u8>, usize), String>>(
+        kind: Format, size: usize, inflate: F,
+    ) -> (out: Result<Vec<u8>, String>)
+        requires size <= BOUND ==> inflate.requires(()),
+        ensures if size > BOUND {
+            out matches Err(e) && e@ == (if kind is Full { "oversized full inventory"@ }
+                else { "oversized target index"@ })
+        } else {
+            match out {
+                Ok(raw) => raw.len() <= BOUND && inflate.ensures((), Ok((raw, 0usize))),
+                Err(e) => inflate.ensures((), Err(e)) ||
+                    (exists|raw: Vec<u8>, tail: usize| #[trigger] inflate.ensures((), Ok((raw, tail)))
+                        && (raw.len() > BOUND || tail > 0)
+                        && e@ == (if kind is Full { "oversized full inventory or trailing gzip data"@ }
+                            else { "oversized target index or trailing gzip data"@ })),
+            }
+        },
+    {
+        if !complete_index(size, 0) {
+            return Err(match kind {
+                Format::Full => "oversized full inventory".to_owned(),
+                Format::Targets => "oversized target index".to_owned(),
+            });
+        }
+        let (raw, tail) = inflate()?;
+        if !complete_index(raw.len(), tail) {
+            return Err(match kind {
+                Format::Full => "oversized full inventory or trailing gzip data".to_owned(),
+                Format::Targets => "oversized target index or trailing gzip data".to_owned(),
+            });
+        }
+        Ok(raw)
+    }
+
+    /// Restore only a canonical payload, then bind the reconstructed maps.
+    pub(crate) fn restore_checked<T, F: FnOnce() -> Result<T, String>, H: FnOnce(&T) -> Result<String, String>>(
+        kind: Format, count: usize, canonical: bool, expected: &str, restore: F, hash: H,
+    ) -> (out: Result<T, String>)
+        requires
+            count > 0 && canonical ==> restore.requires(()),
+            forall|v: T| count > 0 && canonical && #[trigger] restore.ensures((), Ok(v)) ==> hash.requires((&v,)),
+        ensures if count == 0 || !canonical {
+            out matches Err(e) && e@ == (if kind is Full { "noncanonical full inventory"@ }
+                else { "noncanonical target index"@ })
+        } else {
+            match out {
+                Ok(v) => restore.ensures((), Ok(v)) &&
+                    exists|s: String| #[trigger] hash.ensures((&v,), Ok(s)) && s@ == expected@,
+                Err(e) => restore.ensures((), Err(e)) ||
+                    (exists|v: T| #[trigger] restore.ensures((), Ok(v)) &&
+                        (hash.ensures((&v,), Err(e)) ||
+                            (exists|s: String| #[trigger] hash.ensures((&v,), Ok(s)) && s@ != expected@
+                                && e@ == (if kind is Full { "full inventory digest mismatch"@ }
+                                    else { "indexed record digest mismatch"@ })))),
+            }
+        },
+    {
+        if !canonical_index(count, canonical) {
+            return Err(match kind {
+                Format::Full => "noncanonical full inventory".to_owned(),
+                Format::Targets => "noncanonical target index".to_owned(),
+            });
+        }
+        let value = restore()?;
+        let digest = hash(&value)?;
+        if !super::equal_text(digest.as_str(), expected) {
+            return Err(match kind {
+                Format::Full => "full inventory digest mismatch".to_owned(),
+                Format::Targets => "indexed record digest mismatch".to_owned(),
+            });
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn check_slots(kind: Format, ids: &[usize]) -> (out: Result<(), &'static str>)
+        ensures out == if (ids.len() > 0 || kind is Full)
+            && (forall|i:int| 1 <= i < ids.len() ==> ids@[i-1] < #[trigger] ids@[i]) {
+                Ok(())
+            } else if kind is Full { Err("invalid inventory slots") }
+            else { Err("invalid target slots") },
+    {
+        if ids.is_empty() && matches!(kind, Format::Full) { return Ok(()); }
+        if ordered_slots(ids) { return Ok(()); }
+        match kind {
+            Format::Full => Err("invalid inventory slots"),
+            Format::Targets => Err("invalid target slots"),
+        }
+    }
+
+    /// A bad slot or exhausted budget prevents the clone and insertion.
+    pub(crate) fn insert_slot<F: FnOnce(usize) -> bool>(
+        kind: Format, left: usize, cost: usize, slot: usize, count: usize, insert: F,
+    ) -> (out: Result<usize, &'static str>)
+        requires cost <= left && slot < count ==> insert.requires((slot,)),
+        ensures if cost > left { out matches Err(e) && e@ == "expanded targets exceed bound"@ }
+            else if slot >= count { out matches Err(e) && e@ == "missing target slot"@ }
+            else { exists|fresh: bool| #[trigger] insert.ensures((slot,), fresh) &&
+                if kind is Full && !fresh { out == Err("duplicate inventory target") }
+                else { out matches Ok(n) && n + cost == left } },
+    {
+        let remaining = charge(left, cost, slot, count)?;
+        let fresh = insert(slot);
+        if !fresh && matches!(kind, Format::Full) { return Err("duplicate inventory target"); }
+        Ok(remaining)
+    }
+
+    pub(crate) fn inventory_payload<T>(packed: Option<T>, hash: bool, rows: bool, nodes: bool)
+        -> (out: Result<Option<T>, &'static str>)
+        ensures out == if packed is Some && (hash || rows || nodes) {
+            Err("mixed full and inline inventory")
+        } else { Ok(packed) },
+    {
+        if packed.is_some() && (hash || rows || nodes) { Err("mixed full and inline inventory") }
+        else { Ok(packed) }
+    }
     }
 }
 
@@ -376,7 +620,7 @@ mod target_index {
         Ok(hex::encode(hash.0.finalize()))
     }
 
-    // verus-boundary 46e9c696ff40b78f70dd1a91baa256f436a21a8a28367cce7092c125888374aa Factor BTreeMap file pairs selected by file_candidate and encode canonical Serde inventory bytes.
+    // verus-boundary 9a357f067be6da9760c74e93ac15de005a18431c8f3088f3d8779ea5ffc24616 Factor file_candidate rows from BTreeMap and use encode_full to bound the Serde and gzip representations.
     fn pack_inventory(mut impact: Impact) -> Result<Value, String> {
         let mut rows = std::mem::take(&mut impact.records);
         let mut nodes = std::mem::take(&mut impact.nodes);
@@ -429,15 +673,11 @@ mod target_index {
         }
         let data = Inventory { rows, nodes, files };
         let raw = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
-        if !complete_index(raw.len(), 0) {
-            return Err("full inventory exceeds decoded bound".into());
-        }
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        std::io::Write::write_all(&mut encoder, &raw).map_err(|e| e.to_string())?;
-        let packed = encoder.finish().map_err(|e| e.to_string())?;
-        if !complete_index(add_cost(packed.len(), packed.len()), 0) {
-            return Err("oversized full inventory".into());
-        }
+        let packed = encode_full(raw.len(), || {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            std::io::Write::write_all(&mut encoder, &raw).map_err(|e| e.to_string())?;
+            encoder.finish().map_err(|e| e.to_string())
+        })?;
         let mut value = serde_json::to_value(impact).map_err(|e| e.to_string())?;
         let fields = value.as_object_mut().unwrap();
         fields.remove("records");
@@ -449,21 +689,18 @@ mod target_index {
         Ok(value)
     }
 
-    // verus-boundary 0f74db1fc961f2a48ce494a9045475be867fe5a565e48a378183a2654623219d Rebuild typed maps from file templates, validating ordered_slots and charging target references before cloning.
+    // verus-boundary f40a60642c03f209eb3ccd78af4b3771d0dcc4b63e6f986259f4e1d279b976d2 Use check_slots and insert_slot to restore ordered file references and insert_inventory before map reconstruction.
     fn restore_inventory(mut data: Inventory) -> Result<(Rows, Nodes), String> {
         let mut targets: Vec<_> = slots(&mut data.rows).collect();
         let mut left = BOUND;
         for (path, (_, ids)) in &data.files {
-            if !ids.is_empty() && !ordered_slots(ids) {
-                return Err("invalid inventory slots".into());
-            }
+            check_slots(Format::Full, ids)?;
             let name = format!("file:{path}");
             let cost = target_cost(name.as_bytes());
             for &slot in ids {
-                left = charge(left, cost, slot, targets.len())?;
-                if !targets[slot].insert(name.clone()) {
-                    return Err("duplicate inventory target".into());
-                }
+                left = insert_slot(Format::Full, left, cost, slot, targets.len(), |i| {
+                    targets[i].insert(name.clone())
+                })?;
             }
         }
         drop(targets);
@@ -501,51 +738,38 @@ mod target_index {
         Ok((data.rows, data.nodes))
     }
 
-    // verus-boundary 92fb201f465cbcfc3340c42e92267a7c014fe82d08818877ddb8542c6a318bc4 Read bounded gzip from the judge wire and verify canonical_index and the reconstructed Serde inventory digest.
+    // verus-boundary 130d32e6a25090619b33829e2bd11caee2b1ba53fdbfe464a1c00b47ae50cceb Adapt full inventory Serde, gzip and hash operations to read_payload and restore_checked.
     fn unpack(packed: PackedInventory) -> Result<(Rows, Nodes), String> {
-        if !complete_index(packed.gzip_hex.len(), 0) {
-            return Err("oversized full inventory".into());
-        }
-        let bytes = hex::decode(packed.gzip_hex).map_err(|e| e.to_string())?;
-        let mut decoder = GzDecoder::new(bytes.as_slice());
-        let mut raw = Vec::new();
-        decoder
-            .by_ref()
-            .take(BOUND as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(|e| e.to_string())?;
-        if !complete_index(raw.len(), decoder.into_inner().len()) {
-            return Err("oversized full inventory or trailing gzip data".into());
-        }
+        let raw = read_payload(Format::Full, packed.gzip_hex.len(), || {
+            inflate(packed.gzip_hex)
+        })?;
         let data: Inventory = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-        if !canonical_index(
+        restore_checked(
+            Format::Full,
             raw.len(),
             serde_json::to_vec(&data).map_err(|e| e.to_string())? == raw,
-        ) {
-            return Err("noncanonical full inventory".into());
-        }
-        let (rows, nodes) = restore_inventory(data)?;
-        if !equal_text(&inventory_hash(&rows, &nodes)?, &packed.sha256) {
-            return Err("full inventory digest mismatch".into());
-        }
-        Ok((rows, nodes))
+            &packed.sha256,
+            || restore_inventory(data),
+            |(rows, nodes)| inventory_hash(rows, nodes),
+        )
     }
 
-    // verus-boundary 81afdf8e46ac3169253fbf5887176578a0afaffe5b473fa65e4d5a3ccea51bef Dispatch Serde input by the full inventory marker, rejecting mixed representations before unpacking.
+    // verus-boundary 186bdfca29edae3dd65247bda18dc8b08a60a0be22ec419ede159c509c14d090 Read full_inventory_v1 via inventory_payload before decoding typed inline fields and any packed body.
     pub fn decode_impact(mut value: Value) -> Result<Impact, serde_json::Error> {
         use serde::de::Error;
-        let Some(packed) = value
+        let packed = value
             .as_object_mut()
-            .and_then(|v| v.remove("full_inventory_v1"))
+            .and_then(|v| v.remove("full_inventory_v1"));
+        let Some(packed) = inventory_payload(
+            packed,
+            value.get("inventory_sha256").is_some(),
+            value.get("records").is_some(),
+            value.get("nodes").is_some(),
+        )
+        .map_err(serde_json::Error::custom)?
         else {
             return serde_json::from_value(value);
         };
-        if ["inventory_sha256", "records", "nodes"]
-            .iter()
-            .any(|key| value.get(key).is_some())
-        {
-            return Err(serde_json::Error::custom("mixed full and inline inventory"));
-        }
         value["records"] = json!({});
         value["nodes"] = json!({});
         let mut impact: Impact = serde_json::from_value(value)?;
@@ -556,18 +780,22 @@ mod target_index {
 
     /// Keep small results in their public form. Only the judge wire
     /// shares repeated targets. Ordinary Impact serialization expands all rows.
-    // verus-boundary 9b3cb9e4b28dee2570a3b939e34e95f0af0a03373d900ff9ac45ae4816e7f099 Encode Serde rows and gzip bytes according to target_cost, add_cost, try_index and use_index.
+    // verus-boundary 7dc572c33716c00eda27238708a6d4d950085be2ff02dd7f5bc360403aeae120 Adapt wire_format and use_index decisions to ordered target sets, gzip and Serde.
     pub fn wire_impact(mut impact: Impact) -> Result<Value, String> {
-        if full_index(impact.inventory_sha256.is_some(), impact.nodes.len()) {
-            return pack_inventory(impact);
-        }
-        let bytes: usize = slots(&mut impact.records)
-            .flat_map(|set| set.iter())
-            .map(|target| target_cost(target.as_bytes()))
-            .fold(0, add_cost);
-        if !try_index(impact.inventory_sha256.is_some(), bytes) {
-            return serde_json::to_value(impact).map_err(|e| e.to_string());
-        }
+        let bytes = match wire_format(
+            impact.inventory_sha256.is_some(),
+            impact.nodes.len(),
+            || {
+                slots(&mut impact.records)
+                    .flat_map(|set| set.iter())
+                    .map(|target| target_cost(target.as_bytes()))
+                    .fold(0, add_cost)
+            },
+        ) {
+            Wire::Full => return pack_inventory(impact),
+            Wire::Plain => return serde_json::to_value(impact).map_err(|e| e.to_string()),
+            Wire::Index(bytes) => bytes,
+        };
         let mut rows = std::mem::take(&mut impact.records);
         let records_sha256 = digest(&rows)?;
         let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -594,7 +822,7 @@ mod target_index {
         Ok(out)
     }
 
-    // verus-boundary 6f171eeea384908ef289a11b5f2520e9732d28b35ac8b0c49e782ee98bc99018 Read empty BTreeSet slots and insert decoded strings using ordered_slots and charge.
+    // verus-boundary ba293c8a981522f709e908a0e0e0f33aefdfbf444911e3afa794ba150e19db6d Observe inline target sets and apply check_slots and insert_slot to each decoded index list.
     fn restore(mut rows: Rows, index: BTreeMap<String, Vec<usize>>) -> Result<Rows, String> {
         let mut sets: Vec<_> = slots(&mut rows).collect();
         if sets.iter().any(|s| !s.is_empty()) {
@@ -602,24 +830,20 @@ mod target_index {
         }
         let mut remaining = BOUND;
         for (target, ids) in index {
-            if !ordered_slots(&ids) {
-                return Err("invalid target slots".into());
-            }
+            check_slots(Format::Targets, &ids)?;
             let cost = target_cost(target.as_bytes());
             for id in ids {
-                remaining = charge(remaining, cost, id, sets.len())?;
-                sets[id].insert(target.clone());
+                remaining = insert_slot(Format::Targets, remaining, cost, id, sets.len(), |i| {
+                    sets[i].insert(target.clone())
+                })?;
             }
         }
         Ok(rows)
     }
 
-    // verus-boundary 39ec78932607251d37b404482bcb6d15d802c48643445da93302f7cc47a6a05a Decode hex, gzip and Serde bytes, checking complete_index, canonical_index and equal_text on the record digest.
-    fn expand(packed: Indexed) -> Result<Rows, String> {
-        if !complete_index(packed.target_index_v1.len(), 0) {
-            return Err("oversized target index".into());
-        }
-        let bytes = hex::decode(packed.target_index_v1).map_err(|e| e.to_string())?;
+    // verus-boundary ee01a1f73483a688f54771765c76ed8812bedbebdafa51643a6304d9bb214983 Decode hex and read at most BOUND + 1 bytes from the gzip member, preserving the native trailing byte count.
+    fn inflate(encoded: String) -> Result<(Vec<u8>, usize), String> {
+        let bytes = hex::decode(encoded).map_err(|e| e.to_string())?;
         let mut decoder = GzDecoder::new(bytes.as_slice());
         let mut raw = Vec::new();
         decoder
@@ -627,34 +851,40 @@ mod target_index {
             .take(BOUND as u64 + 1)
             .read_to_end(&mut raw)
             .map_err(|e| e.to_string())?;
-        if !complete_index(raw.len(), decoder.into_inner().len()) {
-            return Err("oversized target index or trailing gzip data".into());
-        }
-        let index: BTreeMap<String, Vec<usize>> =
-            serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-        if !canonical_index(
-            index.len(),
-            serde_json::to_vec(&index).map_err(|e| e.to_string())? == raw,
-        ) {
-            return Err("noncanonical target index".into());
-        }
-        let rows = restore(packed.rows, index)?;
-        if !equal_text(&digest(&rows)?, &packed.records_sha256) {
-            return Err("indexed record digest mismatch".into());
-        }
-        Ok(rows)
+        Ok((raw, decoder.into_inner().len()))
     }
 
-    // verus-boundary 0c40b119a9c7806ca7f4dfb55e90139924e2d148c7f3cfbf47aa5dec76411cb1 Dispatch Serde deserialization by the JSON type of target_index_v1.
+    // verus-boundary cd53789d714a30c9c5729dfd520a50395850bbbb05bdd90a9f858d5df07121af Adapt indexed record JSON, gzip and hash operations to read_payload and restore_checked.
+    fn expand(packed: Indexed) -> Result<Rows, String> {
+        let raw = read_payload(Format::Targets, packed.target_index_v1.len(), || {
+            inflate(packed.target_index_v1)
+        })?;
+        let index: BTreeMap<String, Vec<usize>> =
+            serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        restore_checked(
+            Format::Targets,
+            index.len(),
+            serde_json::to_vec(&index).map_err(|e| e.to_string())? == raw,
+            &packed.records_sha256,
+            || restore(packed.rows, index),
+            digest,
+        )
+    }
+
+    // verus-boundary cf2fea9081d0aebb02a51aa29c7bead7ae530f8d325aa0ba3121cc6fed249d75 Use read_rows to dispatch the observed JSON type of target_index_v1.
     pub fn decode_records<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Rows, D::Error> {
         use serde::de::Error;
         let value = Value::deserialize(d)?;
-        if value["target_index_v1"].is_string() {
-            expand(serde_json::from_value(value).map_err(D::Error::custom)?)
-                .map_err(D::Error::custom)
-        } else {
-            serde_json::from_value(value).map_err(D::Error::custom)
-        }
+        let indexed = value["target_index_v1"].is_string();
+        read_rows(
+            value,
+            indexed,
+            |value| {
+                expand(serde_json::from_value(value).map_err(D::Error::custom)?)
+                    .map_err(D::Error::custom)
+            },
+            |value| serde_json::from_value(value).map_err(D::Error::custom),
+        )
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -664,24 +894,12 @@ pub struct Change {
     pub fields: Vec<String>,
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4beb940bd795e583345b969b95618c586dd1c588d59b15a127a68ed33cdcc7fc Encode JSON Pointer tokens with Rust string replacement.
-pub fn escape(s: &str) -> String {
-    s.replace('~', "~0").replace('/', "~1")
-}
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary e6e03ea4cf284fe7ea17d6dffc85b6a560c4c207b012005465722b7cfea0059e Read operation strings or assign a stable index by Serde value equality.
+// verus-boundary 7d0b2ddaedaac8a53b701f10c34e51e4cd805e6eabd2dfc0362f2de7e44223a0 Borrow strings or supply Serde value equality to operation_slot.
 fn observed_operation<'a>(value: &'a Value, others: &mut Vec<&'a Value>) -> PlanOperation<'a> {
     if let Some(name) = value.as_str() {
         return PlanOperation::Name(name);
     }
-    let index = others
-        .iter()
-        .position(|item| *item == value)
-        .unwrap_or_else(|| {
-            others.push(value);
-            others.len() - 1
-        });
-    PlanOperation::Other(index)
+    PlanOperation::Other(operation_slot(others, value, |item| item == value))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -767,7 +985,7 @@ fn declared_names(value: &Value) -> Vec<&str> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary feab4ddfa70acf9d368eea975253f08be9439d52886474c1aa0ac544fc32b894 Decode the five registry JSON documents and emit records according to inventory_rule, file_locator, selected_aliases, plan_owner_names, matching_targets and plan_has_claim.
+// verus-boundary 7abd31369c9084e137650d74609378a03602194514a65646bf53d7bc38bfc47b Adapt five JSON documents to inventory_rule, record_target, eligible_owners, setting_pointer and the verified plan and claim selectors.
 pub fn inventory(
     r: &Endpoint,
     nodes: &BTreeMap<String, NodeView>,
@@ -850,22 +1068,20 @@ pub fn inventory(
                         .collect();
                     for (index, row) in v.as_array().unwrap().iter().enumerate() {
                         let id = row[identity].as_str().unwrap();
-                        let target = match target_kind {
-                            Some(kind) => format!("{kind}:{id}"),
-                            None => format!("file:{path}"),
-                        };
+                        let (kind, name) = record_target(target_kind, id, path);
+                        let target = format!("{kind}:{name}");
                         let mut targets = BTreeSet::from([target.clone()]);
                         // Artifact ownership is an explicit declaration. Changing/removing
                         // it affects that owner at each endpoint, without deriving any
                         // source directory, language or dependency from the output path.
                         if artifact_owners {
                             let owner = row["owner"].as_str().unwrap();
-                            for prefix in ["project", "script"] {
-                                let node = format!("{prefix}:{owner}");
-                                if nodes.contains_key(&node) {
-                                    targets.insert(node);
-                                }
-                            }
+                            let project = format!("project:{owner}");
+                            let script = format!("script:{owner}");
+                            let has_project = nodes.contains_key(&project);
+                            let has_script = nodes.contains_key(&script);
+                            let owners = eligible_owners(project, script, has_project, has_script);
+                            targets.extend(owners.into_iter().flatten());
                             let affected = matching_targets(&outputs, id);
                             if !affected.is_empty() {
                                 for (test, plan) in
@@ -949,11 +1165,7 @@ pub fn inventory(
                         add(
                             "execution_units",
                             field,
-                            if v.get(field).is_some() {
-                                format!("/{key}/{field}")
-                            } else {
-                                format!("/{key}")
-                            },
+                            setting_pointer(key, field, v.get(field).is_some()),
                             &v[field],
                             BTreeSet::from([format!("file:{path}")]),
                         );
@@ -972,11 +1184,7 @@ pub fn inventory(
                         add(
                             key,
                             field,
-                            if v.get(field).is_some() {
-                                format!("/{key}/{field}")
-                            } else {
-                                format!("/{key}")
-                            },
+                            setting_pointer(key, field, v.get(field).is_some()),
                             &v[field],
                             all_targets(),
                         );
