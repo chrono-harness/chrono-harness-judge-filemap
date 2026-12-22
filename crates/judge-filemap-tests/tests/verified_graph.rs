@@ -1102,24 +1102,24 @@ fn cost_preparation_binds_prior_impacts_and_registration_reply() {
     changed["outputs"]["impact"]["limits"] = json!(["different"]);
     let replies: BTreeMap<String, String> =
         serde_json::from_str(include_str!("fixtures/cost-registration-replies.json")).unwrap();
+    let base = json!({"commit":"a".repeat(40),"tree":"d".repeat(40),"root":root});
     let endpoint = json!({"commit":"b".repeat(40),"tree":"c".repeat(40),"root":root});
-    let prepare = |prior: serde_json::Value, delta: &serde_json::Value, reply: &str| {
-        let request = json!({
-            "request_id":"cost-check","base":endpoint,"candidate":endpoint,"delta":delta,
-            "impact":impact,"prior_results":prior,"registries":{"digest":"registry"},"context":{"sha256":"context"},
-            "observations":{"environment":{"effective":{"PATH":bin}}}
-        });
-        fs::write(
-            root.join("cost-request"),
-            serde_json::to_vec(&request).unwrap(),
-        )
-        .unwrap();
-        fs::write(root.join("cost-reply"), &replies[reply]).unwrap();
-        let query = json!({"request": request, "protocol":{"timeout_seconds":30,"stdout_limit_bytes":100000}});
+    let request = json!({
+        "request_id":"cost-check","base":base,"candidate":endpoint,"delta":impact["delta"],
+        "impact":impact,"prior_results":[matched],"registries":{"digest":"registry"},"context":{"sha256":"context"},
+        "observations":{"environment":{"effective":{"PATH":bin}}}
+    });
+    let protocol = json!({"timeout_seconds":30,"stdout_limit_bytes":100000});
+    let invoke = |operation: &str, input: &[u8]| {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        let mut child = Command::new(runner.with_file_name("chrono-judge-filemap"))
-            .arg("cost-data-v1")
+        let executable = runner
+            .with_file_name("chrono-judge-filemap")
+            .canonicalize()
+            .unwrap();
+        let mut child = Command::new(&executable)
+            .arg(operation)
+            .env("EXPECTED_FILEMAP", &executable)
             .env("PATH", &bin)
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -1127,15 +1127,24 @@ fn cost_preparation_binds_prior_impacts_and_registration_reply() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&serde_json::to_vec(&query).unwrap())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let query = |op, req: &serde_json::Value, policy: &serde_json::Value, reply: &str| {
+        fs::write(root.join("cost-request"), serde_json::to_vec(req).unwrap()).unwrap();
+        fs::write(root.join("cost-reply"), &replies[reply]).unwrap();
+        let envelope = json!({"request":req,"protocol":policy});
+        let out = invoke(op, &serde_json::to_vec(&envelope).unwrap());
         assert!(out.status.success() && out.stderr.is_empty(), "{:?}", out);
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["request_id"], "cost-check");
+        value
+    };
+    let prepare = |prior: serde_json::Value, delta: &serde_json::Value, reply: &str| {
+        let mut req = request.clone();
+        req["prior_results"] = prior;
+        req["delta"] = delta.clone();
+        query("cost-data-v1", &req, &protocol, reply)
     };
     for prior in [json!([matched]), json!([absent, matched, matched, absent])] {
         let out = prepare(prior, &impact["delta"], "complete");
@@ -1169,6 +1178,15 @@ fn cost_preparation_binds_prior_impacts_and_registration_reply() {
         binding_error
     );
     let response = |case| prepare(json!([matched]), &impact["delta"], case);
+    let delegated = query("cost-inputs-v1", &request, &protocol, "complete");
+    assert_eq!(delegated, response("complete"));
+    assert_eq!(
+        delegated["result"]["Ok"]["binding"],
+        json!({"base":base["commit"],"candidate":endpoint["commit"],
+            "candidate_tree":endpoint["tree"],"registry_digest":"registry","context_digest":"context"})
+    );
+    assert_eq!(response("no_facts")["outputs"], json!({}));
+    assert_eq!(response("null_facts")["outputs"], json!({"git_facts":null}));
     let wrong = response("wrong");
     assert_eq!(
         wrong["result"]["Err"],
@@ -1194,6 +1212,52 @@ fn cost_preparation_binds_prior_impacts_and_registration_reply() {
             "{case}: {out}"
         );
         assert_eq!(out["outputs"], json!({}));
+    }
+
+    for (input, reason) in [("{", "EOF"), ("{}", "invalid type")] {
+        let out = invoke("cost-inputs-v1", input.as_bytes());
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
+    let mut incomplete = request.clone();
+    incomplete.as_object_mut().unwrap().remove("prior_results");
+    let missing = query("cost-inputs-v1", &incomplete, &protocol, "complete");
+    assert_eq!(missing["result"]["Err"], "missing prior results");
+    assert_eq!(missing["outputs"], delegated["outputs"]);
+    incomplete["impact"] = json!(null);
+    let malformed = query("cost-inputs-v1", &incomplete, &protocol, "complete");
+    assert!(
+        malformed["result"]["Err"]
+            .as_str()
+            .unwrap()
+            .starts_with("E_IMPACT: invalid type")
+    );
+    assert_eq!(malformed["outputs"], delegated["outputs"]);
+    assert_eq!(
+        query("cost-inputs-v1", &incomplete, &protocol, "error"),
+        error
+    );
+    assert_eq!(
+        query("cost-inputs-v1", &incomplete, &protocol, "wrong"),
+        wrong
+    );
+    fs::write(root.join("reject-command"), b"").unwrap();
+    for (limits, reason) in [
+        (json!({}), "invalid protocol timeout"),
+        (
+            json!({"timeout_seconds":30,"stdout_limit_bytes":-1}),
+            "invalid protocol output bound",
+        ),
+        (protocol.clone(), "delegation rejected"),
+    ] {
+        assert_eq!(
+            query("cost-inputs-v1", &incomplete, &limits, "error"),
+            json!({"request_id":"cost-check","outputs":{},"result":{"Err":reason}})
+        );
     }
 }
 

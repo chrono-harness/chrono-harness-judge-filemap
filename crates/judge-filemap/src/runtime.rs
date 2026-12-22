@@ -3,6 +3,22 @@
 use vstd::prelude::*;
 
 verus! {
+/// Validate the two wire limits in protocol order before starting the runner.
+pub(crate) fn command_limits(timeout: Option<u64>, limit: Option<u64>)
+    -> (out: Result<(u64, u64), &'static str>)
+    ensures out == match (timeout, limit) {
+        (None, _) => Err("invalid protocol timeout"),
+        (Some(_), None) => Err("invalid protocol output bound"),
+        (Some(seconds), Some(bytes)) => Ok((seconds, bytes)),
+    },
+{
+    let seconds = match timeout { Some(n) => n, None => return Err("invalid protocol timeout") };
+    match limit {
+        Some(bytes) => Ok((seconds, bytes)),
+        None => Err("invalid protocol output bound"),
+    }
+}
+
 pub fn terminated(frame: &[u8]) -> (complete: bool)
     ensures complete == (frame.len() > 0 && frame@[frame.len()-1] == 10),
 {
@@ -185,7 +201,7 @@ impl Program {
             digest: hex::encode(hasher.0.finalize()),
         })
     }
-    // verus-boundary 970f03288bfbdaaff04b8cdfeaa86879476c4a2bfde19daf54777bd18340c27a Run the bounded subprocess, use transport_result and command_output, then decode failure text.
+    // verus-boundary 8bd70837bd304fdaa1e2b7f7c969bccf1b8ce5bdbdca855c7e8370d243ef6884 Run the subprocess with command_limits, pass streams to transport_result and command_output and decode errors.
     pub fn run(
         &self,
         root: &Path,
@@ -194,12 +210,10 @@ impl Program {
         policy: &Value,
         input: &[u8],
     ) -> Result<Vec<u8>, String> {
-        let timeout = policy["timeout_seconds"]
-            .as_u64()
-            .ok_or("invalid protocol timeout")?;
-        let limit = policy["stdout_limit_bytes"]
-            .as_u64()
-            .ok_or("invalid protocol output bound")?;
+        let (timeout, limit) = command_limits(
+            policy["timeout_seconds"].as_u64(),
+            policy["stdout_limit_bytes"].as_u64(),
+        )?;
         let header = json!({"program":self.path,"args":[operation],"env":env,"timeout_seconds":timeout,"output_limit_bytes":limit,"expected_sha256":self.digest});
         let mut child = Command::new("chrono-harness")
             .arg("run-command-v1")
