@@ -127,7 +127,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 78f9478541dab58d16e3febbe35d8527a66761d15d4be8915c63cd51a306cc7f Observe workflow declarations and normalized records for stability_changed, migration_applies, schema_paths, stability_paths and integration_required.
+// verus-boundary 5feb55440f26069afcc007dea29ea7d27ab927b3261e3db5c3d97ef3a8b99403 Read workflow declarations for schema_paths, migration_applies, stability_changed and stability_paths. Encode the triggers and rows selected by include_paths and integration_pair.
 pub fn select(
     a: &Endpoint,
     b: &Endpoint,
@@ -152,10 +152,9 @@ pub fn select(
             *old_version,
             *new_version,
         );
-        if paths.is_empty() {
+        if !workflow_paths::include_paths(&mut triggers, &paths) {
             continue;
         }
-        triggers.extend(paths.iter().copied());
         schema_transitions.push(json!({"registry":role,"before":{"path":old_path,"version":old_version},"after":{"path":new_path,"version":new_version}}));
         for (endpoint, r) in [("base", a), ("candidate", b)] {
             for (i, m) in r.workflow()["migrations"]
@@ -204,10 +203,9 @@ pub fn select(
                 workflow_paths::stability_changed(observed(0), observed(1), |a, b| a == b);
             let declared: Vec<&str> = serde::Deserialize::deserialize(&row["paths"]).unwrap();
             let paths = workflow_paths::stability_paths(&changed_paths, &declared, path, changed);
-            if paths.is_empty() {
+            if !workflow_paths::include_paths(&mut triggers, &paths) {
                 continue;
             }
-            triggers.extend(paths.iter().copied());
             requirements.push(requirement(
                 endpoint,
                 path,
@@ -218,14 +216,16 @@ pub fn select(
             ));
         }
     }
-    let required = workflow_paths::integration_required(
+    let integration = workflow_paths::integration_pair(
         &mut triggers,
         a.workflow()["semantic_changes_require_integration"] == true,
         b.workflow()["semantic_changes_require_integration"] == true,
         &rule_paths,
+        [("base", a), ("candidate", b)],
     );
-    if required {
-        for (endpoint, r) in [("base", a), ("candidate", b)] {
+    let required = integration.is_some();
+    if let Some(endpoints) = integration {
+        for (endpoint, r) in endpoints {
             requirements.push(requirement(
                 endpoint,
                 r.config()["registries"]["workflow"].as_str().unwrap(),

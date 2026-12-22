@@ -71,19 +71,38 @@ pub(crate) fn stability_changed<T, F: FnOnce(T, T) -> bool>(
     }
 }
 
+/// A declaration belongs to one physical file and must match the whole edge.
+pub(crate) fn declares_edge(rows: &[(&str, &str, &str)], path: &str, kind: &str, target: &str)
+    -> (found: bool)
+    ensures found == (exists|i: int| 0 <= i < rows.len() &&
+        (#[trigger] rows@[i]).0@ == path@ && rows@[i].1@ == kind@ && rows@[i].2@ == target@),
+{
+    for i in 0..rows.len()
+        invariant forall|j: int| 0 <= j < i ==> !((#[trigger] rows@[j]).0@ == path@
+            && rows@[j].1@ == kind@ && rows@[j].2@ == target@),
+    {
+        let (p, k, t) = rows[i];
+        if p == path && k == kind && t == target {
+            assert(rows@[i as int] == (p,k,t));
+            return true;
+        }
+    }
+    false
+}
+
 /// A file-shaped edge from a workflow alone must keep its workflow reference.
-pub(crate) fn file_source<T, F: Fn(usize) -> bool>(record: Option<T>, declared: F) -> (out: Option<T>)
-    requires record is Some ==> declared.requires((0usize,)) && declared.requires((1usize,)),
+pub(crate) fn file_source<T: Copy, F: Fn(usize, T) -> bool>(record: Option<T>, declared: F) -> (out: Option<T>)
+    requires record matches Some(p) ==> declared.requires((0usize,p)) && declared.requires((1usize,p)),
     ensures match record {
         None => out == None,
-        Some(value) => (declared.ensures((0usize,), true) && out == Some(value))
-            || (declared.ensures((0usize,), false) &&
-                ((declared.ensures((1usize,), true) && out == Some(value))
-                || (declared.ensures((1usize,), false) && out == None))),
+        Some(value) => (declared.ensures((0usize,value), true) && out == Some(value))
+            || (declared.ensures((0usize,value), false) &&
+                ((declared.ensures((1usize,value), true) && out == Some(value))
+                || (declared.ensures((1usize,value), false) && out == None))),
     },
 {
     let value = record?;
-    if declared(0) || declared(1) { Some(value) } else { None }
+    if declared(0, value) || declared(1, value) { Some(value) } else { None }
 }
 
 pub fn stability_paths<K: Ord + Copy>(
@@ -137,6 +156,74 @@ pub fn integration_required<K: Ord + Copy>(
         assert(paths@ =~= old(paths)@.union(rules@.to_set()));
     }
     !paths.is_empty()
+}
+
+/// Skip a declaration with no trigger. Otherwise keep all earlier paths as
+/// well as every path contributed by this declaration.
+pub(crate) fn include_paths<K: Ord + Copy>(triggers: &mut BTreeSet<K>, paths: &BTreeSet<K>)
+    -> (include: bool)
+    requires vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        vstd::std_specs::btree::btree_set_inv(old(triggers)),
+        vstd::std_specs::btree::btree_set_wf(paths),
+    ensures vstd::std_specs::btree::btree_set_inv(final(triggers)),
+        final(triggers)@ == old(triggers)@.union(paths@),
+        include == !paths@.is_empty(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut iter = paths.iter();
+    let ghost original = vstd::std_specs::iter::IteratorSpec::remaining(&iter);
+    loop
+        invariant vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+            vstd::std_specs::btree::btree_set_inv(triggers),
+            original.unref().to_set() == paths@,
+            triggers@.union(vstd::std_specs::iter::IteratorSpec::remaining(&iter).unref().to_set())
+                == old(triggers)@.union(paths@),
+        ensures triggers@ == old(triggers)@.union(paths@),
+            vstd::std_specs::btree::btree_set_inv(triggers),
+        decreases vstd::std_specs::iter::IteratorSpec::remaining(&iter).len(),
+    {
+        let ghost rest = vstd::std_specs::iter::IteratorSpec::remaining(&iter);
+        match iter.next() {
+            Some(path) => {
+                triggers.insert(*path);
+                proof {
+                    let tail = vstd::std_specs::iter::IteratorSpec::remaining(&iter);
+                    assert(rest.unref().to_set() =~= tail.unref().to_set().insert(*path)) by {
+                        assert(rest.unref() =~= seq![*path] + tail.unref());
+                        assert(rest.unref()[0] == *path);
+                        assert(rest.unref().to_set().contains(*path));
+                        assert forall|k: K| rest.unref().contains(k) implies
+                            k == *path || tail.unref().contains(k) by {
+                            let i = choose|i:int| 0 <= i < rest.len() && rest.unref()[i] == k;
+                            if i > 0 { assert(tail.unref()[i-1] == k); }
+                        }
+                        assert forall|k: K| tail.unref().contains(k) implies rest.unref().contains(k) by {
+                            let i = choose|i:int| 0 <= i < tail.len() && tail.unref()[i] == k;
+                            assert(rest.unref()[i+1] == k);
+                        }
+                    }
+                }
+            }
+            None => {
+                assert(rest.unref().to_set() =~= Set::<K>::empty());
+                assert(triggers@ =~= old(triggers)@.union(paths@));
+                break;
+            }
+        }
+    }
+    !paths.is_empty()
+}
+
+pub(crate) fn integration_pair<K: Ord + Copy, T>(
+    triggers: &mut BTreeSet<K>, base: bool, candidate: bool, rules: &[K], endpoints: [T; 2],
+) -> (selected: Option<[T; 2]>)
+    requires vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        vstd::std_specs::btree::btree_set_inv(old(triggers)),
+    ensures vstd::std_specs::btree::btree_set_inv(final(triggers)),
+        final(triggers)@ == if base || candidate { old(triggers)@.union(rules@.to_set()) } else { old(triggers)@ },
+        selected == if final(triggers)@.is_empty() { None } else { Some(endpoints) },
+{
+    if integration_required(triggers, base, candidate, rules) { Some(endpoints) } else { None }
 }
 
 }
