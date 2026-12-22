@@ -9,6 +9,23 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Direct definitions suffice when the plan cannot name any actions.
+fn plan_actions<T, A, F: FnOnce() -> Vec<A>>(operations: &[T], scan: F) -> (actions: Vec<A>)
+    requires operations.len() > 0 ==> scan.requires(()),
+    ensures if operations.len() == 0 { actions@ == Seq::<A>::empty() }
+        else { scan.ensures((), actions) },
+{
+    if operations.is_empty() { Vec::new() } else { scan() }
+}
+
+fn array_order<T, F: FnOnce(Vec<T>) -> Vec<T>>(ordered: bool, items: Vec<T>, sort: F)
+    -> (out: Vec<T>)
+    requires !ordered ==> sort.requires((items,)),
+    ensures if ordered { out@ == items@ } else { sort.ensures((items,), out) },
+{
+    if ordered { items } else { sort(items) }
+}
+
 /// Reuse the first equivalent operation, extending the table only on a miss.
 fn operation_slot<T: Copy, F: Fn(T) -> bool>(others: &mut Vec<T>, value: T, same: F)
     -> (slot: usize)
@@ -928,7 +945,7 @@ fn observed_operation<'a>(value: &'a Value, others: &mut Vec<&'a Value>) -> Plan
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 772fc7b834b14e0d1f3a090c8ac1dd098adabea68a9cf521c8d010cf252f4a38 Decode plan actions and collect plan_owner_names into the target BTreeSet.
+// verus-boundary b0b13b475a9d10072f073c362d7727438cc3429b2a1ba31443badea2b7eacab2 Decode plan actions through plan_actions and collect plan_owner_names into the target BTreeSet.
 fn plan_targets(
     test: &str,
     plan: Option<&Value>,
@@ -947,8 +964,8 @@ fn plan_targets(
         .flatten()
         .map(|value| observed_operation(value, &mut others))
         .collect();
-    let mut actions = Vec::new();
-    if !operations.is_empty() {
+    let actions = plan_actions(&operations, || {
+        let mut actions = Vec::new();
         for (owner, node) in nodes {
             for definition in &node.definitions {
                 if let Some(methods) = definition.value["actions"].as_object() {
@@ -962,7 +979,8 @@ fn plan_targets(
                 }
             }
         }
-    }
+        actions
+    });
     plan_owner_names(definitions, &actions, &operations)
         .into_iter()
         .map(str::to_owned)
@@ -970,15 +988,19 @@ fn plan_targets(
 }
 /// Argument vectors, plan sequences and launch priorities preserve semantic order.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a2cdc04cf80f9e33189bbbb3a6d87e6222ded84024726ad2dc7425c4b3c00f65 Recode Serde arrays and objects, preserving ordered_array_field sequences.
+// verus-boundary 992deab6820459627452c69af1ed88e20ec8ef2605a972fbfb1dcba058a5aa76 Recode Serde objects and arrays, passing ordered_array_field and JSON sorting to array_order.
 fn normalize(v: &Value, key: &str) -> Value {
     match v {
         Value::Array(a) => {
-            let mut a: Vec<_> = a.iter().map(|v| normalize(v, "")).collect();
-            if !crate::verified_graph::ordered_array_field(key) {
-                a.sort_by_cached_key(|v| serde_json::to_string(v).unwrap());
-            }
-            Value::Array(a)
+            let items = a.iter().map(|v| normalize(v, "")).collect();
+            Value::Array(array_order(
+                crate::verified_graph::ordered_array_field(key),
+                items,
+                |mut rows| {
+                    rows.sort_by_cached_key(|v| serde_json::to_string(v).unwrap());
+                    rows
+                },
+            ))
         }
         Value::Object(o) => Value::Object(
             o.iter()

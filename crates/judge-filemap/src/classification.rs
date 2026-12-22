@@ -86,10 +86,10 @@ pub mod policy {
         pointers != 0
     }
 
-    /// Both maps share a mutable reader. A failed base read must stop the sequence.
-    pub fn read_pair<T, E, F: FnOnce() -> Result<T, E>>(
+    /// Read in caller order. A failed first read must stop the sequence.
+    pub fn read_pair<T, U, E, F: FnOnce() -> Result<U, E>>(
         before: Result<T, E>, candidate: F,
-    ) -> (out: Result<(T, T), E>)
+    ) -> (out: Result<(T, U), E>)
         requires before.is_ok() ==> candidate.requires(()),
         ensures match before {
             Err(e) => out == Err(e),

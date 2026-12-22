@@ -109,6 +109,23 @@ fn operation(header: &Value, q: &Value) -> Result<Value, String> {
 }
 #[cfg(not(verus_keep_ghost))]
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("judge-command-v1")) {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        assert_eq!(args[0], "chrono-judge-filemap");
+        assert_eq!(args[1], std::env::var_os("EXPECTED_VERSION").unwrap());
+        assert_eq!(args[2], std::env::var_os("EXPECTED_FILEMAP").unwrap());
+        assert_eq!(args[3], "evaluate-data-v1");
+        assert_eq!(args[4], "E_INPUT");
+        let mut out = io::stdout().lock();
+        for arg in &args[5..] {
+            out.write_all(arg.as_encoded_bytes()).unwrap();
+            out.write_all(&[0]).unwrap();
+        }
+        io::copy(&mut io::stdin().lock(), &mut out).unwrap();
+        out.flush().unwrap();
+        eprintln!("judge rejected");
+        std::process::exit(9);
+    }
     if std::env::args().nth(1).as_deref() == Some("prepare-command-v1") {
         use std::os::unix::process::CommandExt;
         // The test supplies the already prepared envelope on stdin.
@@ -140,10 +157,10 @@ fn main() {
                 println!("{}", json!({"Err":"invalid endpoint object ID"}));
                 return;
             }
-            println!("{}", json!({"Ok":{"bound":false}}));
+            let faults = std::fs::read_to_string(".git/reader-faults").unwrap_or_default();
+            println!("{}", json!({"Ok":{"bound":faults.starts_with("bound-")}}));
             io::stdout().flush().unwrap();
             let mut observations = 0;
-            let faults = std::fs::read_to_string(".git/reader-faults").unwrap_or_default();
             for line in input.lines() {
                 let q: Value = serde_json::from_str(&line.unwrap()).unwrap();
                 if faults.contains("record") {
@@ -163,13 +180,26 @@ fn main() {
                     observations += 1;
                     if refuse_final_observation(observations, faults.contains("observation")) {
                         Err("observation failed".to_owned())
+                    } else if faults == "bound-invalid" {
+                        Ok(json!({"environment":{"inherited":{"PATH":false}}}))
+                    } else if faults == "bound-path" {
+                        Ok(
+                            json!({"environment":{"inherited":{"PATH":"observed","KEEP":"yes","DROP":null}},"processes":[]}),
+                        )
                     } else if faults.contains("trace") {
                         let local = if observations == 1 {
                             json!(["before"])
                         } else {
                             json!(["before", "after"])
                         };
-                        Ok(json!({"binding":"same","processes":local}))
+                        let facts = json!({"binding":"same","processes":local});
+                        Ok(match (observations, faults.as_str()) {
+                            (2, "trace-unbound") => Value::Null,
+                            (2, "trace-absent") => json!({"binding":"same"}),
+                            (2, "trace-invalid") => json!({"binding":"same","processes":false}),
+                            (2, "trace-short") => json!({"binding":"same","processes":[]}),
+                            _ => facts,
+                        })
                     } else if faults.contains("facts") {
                         Ok(json!({"processes":[{"observations": observations}]}))
                     } else {
@@ -201,6 +231,17 @@ fn main() {
         "run-command-v1" => {
             let path = std::path::Path::new(header["program"].as_str().unwrap());
             let name = path.file_name().unwrap().to_str().unwrap();
+            if header["args"][0] == "impact-views-v1"
+                && std::fs::read_to_string(".git/reader-faults")
+                    .as_deref()
+                    .ok()
+                    == Some("bound-path")
+            {
+                assert_eq!(
+                    header["env"],
+                    json!({"PATH":"observed","KEEP":"yes","CHRONO_IMPACT_VIEWS_GZIP":"1"})
+                );
+            }
             if header["args"][0] == "filemap-views" {
                 assert_eq!(header["args"], json!(["filemap-views"]));
                 assert_eq!(name, "chrono-judge-registration");

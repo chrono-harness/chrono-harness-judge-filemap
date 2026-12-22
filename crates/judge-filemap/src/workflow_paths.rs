@@ -51,6 +51,35 @@ pub fn migration_applies(
         && matches!(to, Some(version) if version == after) && has_test
 }
 
+/// Retain each matching declaration's original pointer in registry order.
+pub(crate) fn migration_rows(
+    before: u64, after: u64, rows: &[(usize, Option<u64>, Option<u64>, bool)],
+) -> (indices: Vec<usize>)
+    ensures indices@ == rows@.filter(|r: (usize, Option<u64>, Option<u64>, bool)|
+        r.1 == Some(before) && r.2 == Some(after) && r.3)
+        .map_values(|r: (usize, Option<u64>, Option<u64>, bool)| r.0),
+{
+    let mut indices = Vec::new();
+    for i in 0..rows.len()
+        invariant indices@ == rows@.take(i as int).filter(|r: (usize, Option<u64>, Option<u64>, bool)|
+            r.1 == Some(before) && r.2 == Some(after) && r.3)
+            .map_values(|r: (usize, Option<u64>, Option<u64>, bool)| r.0),
+    {
+        let row = rows[i];
+        if migration_applies(before, after, row.1, row.2, row.3) {
+            indices.push(row.0);
+        }
+        proof {
+            let prefix = rows@.take(i as int);
+            assert(rows@.take(i as int + 1) =~= prefix.push(row));
+            prefix.lemma_filter_push(row, |r: (usize, Option<u64>, Option<u64>, bool)|
+                r.1 == Some(before) && r.2 == Some(after) && r.3);
+        }
+    }
+    assert(rows@.take(rows.len() as int) =~= rows@);
+    indices
+}
+
 /// Only compare normalized values when both records still name the same file.
 pub(crate) fn stability_changed<T, F: FnOnce(T, T) -> bool>(
     before: Option<(&str, T)>, after: Option<(&str, T)>, equal: F,
