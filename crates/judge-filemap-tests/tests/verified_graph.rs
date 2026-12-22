@@ -543,6 +543,42 @@ fn plan_record_changes_seed_direct_and_predecessor_owners_at_either_endpoint() {
         assert_eq!(seeded, both);
         assert_eq!(impact.tests, ["test:t"]);
     }
+    let mut registered = views("plan", "plan");
+    let action = &mut registered
+        .candidate
+        .nodes
+        .get_mut("project:p")
+        .unwrap()
+        .definitions[0];
+    action.value["actions"]["execute"]["operation"] = json!({"op":1});
+    registered.candidate.filemap["execution_plans"]["test:t"]["operations"] =
+        json!([{"op":2}, {"op":1}, {"op":2}]);
+    let key = "a~/\u{03bb}";
+    registered.base.filemap[key] = json!({"x/y":{"~":false},"unchanged":1});
+    registered.candidate.filemap[key] = json!({"x/y":{"~":true},"unchanged":1});
+    let (impact, _) = produce(&registered, &[], support_classification::reply(&[]));
+    assert_eq!(
+        impact.records[record].candidate.as_ref().unwrap().targets,
+        both
+    );
+    assert_eq!(impact.tests, ["test:t"]);
+    let change = impact
+        .changes
+        .iter()
+        .find(|row| row.record == "/records/filemap/fields/a~0~1\u{03bb}")
+        .unwrap();
+    assert_eq!(change.fields, ["/x~1y/~0"]);
+    registered.candidate.filemap["execution_plans"]["test:t"]["operations"] =
+        json!([{"op":2}, {"op":2}]);
+    let (unrelated, _) = produce(&registered, &[], support_classification::reply(&[]));
+    assert_eq!(
+        unrelated.records[record]
+            .candidate
+            .as_ref()
+            .unwrap()
+            .targets,
+        direct
+    );
 }
 
 #[cfg(all(test, not(verus_keep_ghost)))]
@@ -622,6 +658,61 @@ fn unscoped_wire_restores_all_nodes_including_changed_and_unreached_files() {
     assert!(serde_json::to_vec(&packed).unwrap().len() < original.len() / 5);
     let restored = decode_impact(packed.clone()).unwrap();
     assert_eq!(serde_json::to_vec(&restored).unwrap(), original);
+    let summary = |v: &serde_json::Value| {
+        chrono_judge_filemap::impact_summary(serde_json::to_vec(v).unwrap().as_slice())
+    };
+    assert_eq!(
+        summary(&packed).unwrap(),
+        chrono_judge_filemap::impact_summary(original.as_slice()).unwrap()
+    );
+    let mut mixed = packed.clone();
+    mixed["full_inventory_v1"] = json!(null);
+    mixed["records"] = json!(null);
+    assert_eq!(
+        summary(&mixed).unwrap_err().to_string(),
+        "mixed full and inline inventory"
+    );
+    // These payloads also carry a bad digest. The first reconstruction error wins.
+    for (data, reason) in [
+        (
+            r#"{"files":{},"nodes":{},"rows":{}}"#,
+            "noncanonical full inventory",
+        ),
+        (
+            r#"{"rows":{},"nodes":{},"files":{"src":[{"path":"map","targets":[],"value":{}},[0,0]]}}"#,
+            "invalid inventory slots",
+        ),
+        (
+            r#"{"rows":{},"nodes":{},"files":{"src":[{"path":"map","targets":[],"value":{}},[0]]}}"#,
+            "missing target slot",
+        ),
+        (
+            r#"{"rows":{},"nodes":{},"files":{"src":[{"path":"map","targets":[],"value":{"path":null}},[]]}}"#,
+            "conflicting file inventory",
+        ),
+        (
+            r#"{"rows":{"r":{"base":{"path":"map","targets":["file:src"],"value":{}},"candidate":null}},"nodes":{},"files":{"src":[{"path":"map","targets":[],"value":{}},[0]]}}"#,
+            "duplicate inventory target",
+        ),
+        (
+            r#"{"rows":{},"nodes":{},"files":{"src":[{"path":"map","targets":[],"value":{}},[]]}}"#,
+            "full inventory digest mismatch",
+        ),
+    ] {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(data.as_bytes()).unwrap();
+        let encoded: String = encoder
+            .finish()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut bad = packed.clone();
+        bad["full_inventory_v1"] = json!({"gzip_hex":encoded,"sha256":"bad"});
+        assert_eq!(summary(&bad).unwrap_err().to_string(), reason, "{data}");
+    }
     for field in ["records", "nodes", "inventory_sha256"] {
         let mut bad = packed.clone();
         bad[field] = json!({});
