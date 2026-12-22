@@ -87,6 +87,7 @@
         "crates/judge-filemap-tests/tests/../../judge-filemap/src/graph_key.rs",
         "crates/judge-filemap-tests/tests/../../judge-filemap/src/classification.rs",
         "crates/judge-filemap-tests/tests/../../judge-filemap/src/graph.rs",
+        "crates/judge-filemap-tests/tests/support/mixed.rs",
         "crates/judge-filemap-tests/tests/support/registration.rs",
         "crates/judge-filemap-tests/tests/support/runner.rs",
         "crates/judge-filemap-tests/tests/../../../.chrono-harness/ci/host_adapters.rs",

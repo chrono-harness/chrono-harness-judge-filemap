@@ -20,9 +20,56 @@ pub(crate) fn command_limits(timeout: Option<u64>, limit: Option<u64>)
 }
 
 pub fn terminated(frame: &[u8]) -> (complete: bool)
-    ensures complete == (frame.len() > 0 && frame@[frame.len()-1] == 10),
+    ensures complete == terminated_spec(frame),
 {
     !frame.is_empty() && frame[frame.len()-1] == 10
+}
+
+fn git_reply<T, F: FnOnce() -> Result<T, String>>(frame: &[u8], decode: F)
+    -> (out: Result<T, String>)
+    requires terminated_spec(frame) ==> decode.requires(()),
+    ensures if terminated_spec(frame) { decode.ensures((), out) }
+        else { out matches Err(e) && e@ == "E_PROTOCOL: incomplete Git facts response"@ },
+{
+    if !terminated(frame) {
+        return Err("E_PROTOCOL: incomplete Git facts response".to_owned());
+    }
+    decode()
+}
+
+pub open spec fn terminated_spec(frame: &[u8]) -> bool {
+    frame.len() > 0 && frame@[frame.len()-1] == 10
+}
+
+/// Probe in PATH order. A failed open after selection must not choose a later program.
+fn first_program<'a, T, F: Fn(&'a T) -> bool>(paths: &'a [T], is_file: F) -> (out: Option<&'a T>)
+    requires forall|i: int| 0 <= i < paths.len() ==> is_file.requires((&(#[trigger] paths@[i]),)),
+    ensures match out {
+        Some(path) => exists|i: int| 0 <= i < paths.len() && path == &(#[trigger] paths@[i])
+            && is_file.ensures((path,), true)
+            && forall|j: int| 0 <= j < i ==> is_file.ensures((&(#[trigger] paths@[j]),), false),
+        None => forall|j: int| 0 <= j < paths.len() ==> is_file.ensures((&(#[trigger] paths@[j]),), false),
+    },
+{
+    for i in 0..paths.len()
+        invariant
+            forall|j: int| 0 <= j < paths.len() ==> is_file.requires((&(#[trigger] paths@[j]),)),
+            forall|j: int| 0 <= j < i ==> is_file.ensures((&(#[trigger] paths@[j]),), false),
+    {
+        let path = &paths[i];
+        if is_file(path) {
+            assert(path == &paths@[i as int]);
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn failure_message<F: FnOnce() -> String>(message: &str, fallback: F) -> (out: String)
+    requires message@ == ""@ ==> fallback.requires(()),
+    ensures if message@ == ""@ { fallback.ensures((), out) } else { out@ == message@ },
+{
+    if message == "" { fallback() } else { message.to_owned() }
 }
 
 /// A failed transport owns its diagnostic, even when sending its input also failed.
@@ -114,7 +161,7 @@ impl Reader {
         reader.bound = reader.call::<Opened>(header)?.bound;
         Ok(reader)
     }
-    // verus-boundary b5059b0586cad55c505b480d524470f57e5e420914db71231980dd0ab54d4f16 Write one JSON line and deserialize a Git facts reply after terminated.
+    // verus-boundary fd3fb0e7120660d04eeb8a281c87df84f64eacee0679df9c83974710d29b70d6 Write one JSON line and decode the runner response only after git_reply admits the frame.
     fn call<T: DeserializeOwned>(&mut self, command: Value) -> Result<T, String> {
         let stdin = self.input.as_mut().unwrap();
         serde_json::to_writer(&mut *stdin, &command).map_err(|e| e.to_string())?;
@@ -126,11 +173,10 @@ impl Reader {
         self.output
             .read_until(b'\n', &mut line)
             .map_err(|e| e.to_string())?;
-        if !terminated(&line) {
-            return Err("E_PROTOCOL: incomplete Git facts response".into());
-        }
-        serde_json::from_slice::<Result<T, String>>(&line)
-            .map_err(|e| format!("E_PROTOCOL: {e}"))?
+        git_reply(&line, || {
+            serde_json::from_slice::<Result<T, String>>(&line)
+                .map_err(|e| format!("E_PROTOCOL: {e}"))?
+        })
     }
     // verus-boundary eff9df05750dee4a3afb655493c21ca24f14558a23ada529de042f351764d773 Send the registry-snapshot request through the Git reader.
     pub fn snapshot(&mut self, endpoint: &str) -> Result<Snapshot, String> {
@@ -179,7 +225,7 @@ pub(crate) struct Program {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Program {
-    // verus-boundary 3485e8c60959aabd5df64e36d4ed745e2d4a958a931207a12c10118f1b35721f Resolve a program against the supplied or ambient OS path and hash the executable file.
+    // verus-boundary ed111e9d20daeb67efe7354385223cf536d1815a4ab1e8c7a07d73b9cded539f Split OS paths, observe file existence for first_program, then open and hash the selected executable.
     pub fn resolve(root: &Path, name: &str, search: Option<&str>) -> Result<Self, String> {
         use sha2::{Digest, Sha256};
         let env = search
@@ -189,10 +235,11 @@ impl Program {
         let root = std::env::current_dir()
             .map_err(|e| e.to_string())?
             .join(root);
-        let path = std::env::split_paths(&env)
-            .map(|dir| root.join(dir).join(name))
-            .find(|p| p.is_file())
+        let dirs: Vec<_> = std::env::split_paths(&env).collect();
+        let executable = |dir: &PathBuf| root.join(dir).join(name);
+        let dir = first_program(&dirs, |dir| executable(dir).is_file())
             .ok_or_else(|| format!("executable not found: {name}"))?;
+        let path = executable(dir);
         let mut file = fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut hasher = digest_io::IoWrapper(Sha256::new());
         std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
@@ -201,7 +248,7 @@ impl Program {
             digest: hex::encode(hasher.0.finalize()),
         })
     }
-    // verus-boundary 8bd70837bd304fdaa1e2b7f7c969bccf1b8ce5bdbdca855c7e8370d243ef6884 Run the subprocess with command_limits, pass streams to transport_result and command_output and decode errors.
+    // verus-boundary 56040b3967ad8b9d4c1088598001e3e88c0018f988a33ca89325fcb5a4af428f Run the bounded command and adapt native streams and UTF-8 to transport_result, command_output and failure_message.
     pub fn run(
         &self,
         root: &Path,
@@ -261,11 +308,9 @@ impl Program {
                 let message = std::str::from_utf8(stderr)
                     .map_err(|e| e.to_string())?
                     .trim_end();
-                Err(if message.is_empty() {
+                Err(failure_message(message, || {
                     format!("{operation} exited {}", lengths.exit_code)
-                } else {
-                    message.into()
-                })
+                }))
             }
         }
     }

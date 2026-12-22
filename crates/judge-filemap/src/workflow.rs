@@ -127,7 +127,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c24cbf27b3c29d6674adaa0b1968132cc91a80e9f7a856d9dc57dbb2e65c968f Decode both workflow registries and serialize requirements selected by admit_rules, migration_applies, stability_paths and integration_required.
+// verus-boundary 78f9478541dab58d16e3febbe35d8527a66761d15d4be8915c63cd51a306cc7f Observe workflow declarations and normalized records for stability_changed, migration_applies, schema_paths, stability_paths and integration_required.
 pub fn select(
     a: &Endpoint,
     b: &Endpoint,
@@ -195,12 +195,13 @@ pub fn select(
                 "/records/workflow/stability/{}",
                 crate::records::escape(row["id"].as_str().unwrap())
             );
-            let changed = records[0]
-                .get(&record)
-                .map(|r| (&r.record.path, &r.record.value))
-                != records[1]
+            let observed = |side: usize| {
+                records[side]
                     .get(&record)
-                    .map(|r| (&r.record.path, &r.record.value));
+                    .map(|r| (r.record.path.as_str(), &r.record.value))
+            };
+            let changed =
+                workflow_paths::stability_changed(observed(0), observed(1), |a, b| a == b);
             let declared: Vec<&str> = serde::Deserialize::deserialize(&row["paths"]).unwrap();
             let paths = workflow_paths::stability_paths(&changed_paths, &declared, path, changed);
             if paths.is_empty() {

@@ -14,6 +14,72 @@ pub mod policy {
         if changed { Some(value) } else { None }
     }
 
+    /// A second declaration must never replace the first surface for this path.
+    pub(crate) fn record_surface<K: Ord + Copy, T>(
+        surfaces: &mut std::collections::BTreeMap<K, T>, key: K, changed: bool, value: T,
+    )
+        requires vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+            vstd::std_specs::btree::btree_map_inv(old(surfaces)),
+        ensures vstd::std_specs::btree::btree_map_inv(final(surfaces)),
+            final(surfaces)@ == if changed && !old(surfaces)@.contains_key(key) {
+                old(surfaces)@.insert(key, value)
+            } else { old(surfaces)@ },
+    {
+        broadcast use vstd::std_specs::btree::group_btree_axioms;
+        if let Some(surface) = changed_surface(changed, value) {
+            if !surfaces.contains_key(&key) { surfaces.insert(key, surface); }
+        }
+    }
+
+    pub(crate) enum Document<'a, T> { Registered(&'a T), Blob(T) }
+
+    /// Only an external source requires a Git read. Keep the selected role
+    /// and the endpoint of that read bound to the source decision.
+    pub(crate) fn load_document<'a, T, E, I: FnOnce() -> E, F: FnOnce(&'static str) -> Result<T, E>>(
+        source: Source, docs: [&'a T; 5], invalid: I, read: F,
+    ) -> (out: Result<Document<'a, T>, E>)
+        requires source is Invalid ==> invalid.requires(()),
+            source matches Source::Read(side) ==> read.requires((side,)),
+        ensures match source {
+            Source::Invalid => out matches Err(e) && invalid.ensures((), e),
+            Source::Config => out == Ok(Document::Registered(docs[0])),
+            Source::Judges => out == Ok(Document::Registered(docs[1])),
+            Source::Projects => out == Ok(Document::Registered(docs[2])),
+            Source::Filemap => out == Ok(Document::Registered(docs[3])),
+            Source::Workflow => out == Ok(Document::Registered(docs[4])),
+            Source::Read(side) => match out {
+                Ok(Document::Blob(v)) => read.ensures((side,), Ok(v)),
+                Err(e) => read.ensures((side,), Err(e)),
+                _ => false,
+            },
+        },
+    {
+        Ok(match source {
+            Source::Invalid => return Err(invalid()),
+            Source::Config => Document::Registered(docs[0]),
+            Source::Judges => Document::Registered(docs[1]),
+            Source::Projects => Document::Registered(docs[2]),
+            Source::Filemap => Document::Registered(docs[3]),
+            Source::Workflow => Document::Registered(docs[4]),
+            Source::Read(side) => Document::Blob(read(side)?),
+        })
+    }
+
+    /// Input errors stop classification. A classifier error is instead
+    /// delivered to the impact producer as a finding.
+    pub(crate) fn classify_pair<T, V, E, F: FnOnce(T, T) -> Result<V, E>>(
+        pair: Result<(T, T), E>, classify: F,
+    ) -> (out: Result<Result<V, E>, E>)
+        requires pair matches Ok((a, b)) ==> classify.requires((a, b)),
+        ensures match pair {
+            Err(e) => out == Err(e),
+            Ok((a,b)) => out matches Ok(reply) && classify.ensures((a,b), reply),
+        },
+    {
+        let (a, b) = pair?;
+        Ok(classify(a, b))
+    }
+
     pub fn named_document(pointers: usize) -> (named: bool)
         ensures named == (pointers > 0),
     {
@@ -77,7 +143,8 @@ pub(crate) use native::for_endpoints;
 #[cfg(not(verus_keep_ghost))]
 mod native {
     use super::policy::{
-        Side, Source, changed_surface, named_document, path_available, read_pair, select_source,
+        Document, Side, classify_pair, load_document, named_document, path_available, read_pair,
+        record_surface, select_source,
     };
     use crate::registration::Endpoint;
     use crate::{
@@ -98,21 +165,19 @@ mod native {
         candidate: Vec<String>,
     }
 
-    // verus-boundary f227f15d1be3a60c1d6c0d7ad5fbfeb7c5ffc6c2b1f8f3dd26591ee5fbdf9c0d Serialize changed_surface rows with the first registered surface per path.
+    // verus-boundary e65d314ff74a547be7d15fd58ac4835628ba094fda7d9b0b5abe64d10697dc26 Serialize the first changed declaration selected by record_surface for each path.
     fn endpoint(r: &Endpoint, delta: &BTreeSet<&str>) -> Value {
         let mut surfaces = BTreeMap::new();
         for file in r.filemap()["files"].as_array().unwrap() {
             let path = file["path"].as_str().unwrap();
-            if let Some(row) = changed_surface(delta.contains(path), file) {
-                surfaces.entry(path).or_insert(&row["surface"]);
-            }
+            record_surface(&mut surfaces, path, delta.contains(path), &file["surface"]);
         }
         json!({"surfaces":surfaces,"workflow":r.config()["registries"]["workflow"],"semantic_fields":r.config()["semantic_fields"]})
     }
 
     // Registration resolves selectors and historical conversions before classification.
     // External documents must be read with this invocation's Git reader.
-    // verus-boundary 5466037791d8d269bbe4e8259f9b78e296e1cb0d56ae5ec696029ea257c8ccf5 Read registered JSON documents and Git blobs from select_source decisions.
+    // verus-boundary bc462eac56fd1071a3dd630b493b39ffe08d0be20d2590fa35ad5652fb3c8ec8 Borrow registered documents and read requested Git blobs through select_source and load_document.
     fn documents(
         side: Side,
         registration: &Endpoint,
@@ -133,23 +198,27 @@ mod native {
                 registries["filemap"] == *path,
                 registries["workflow"] == *path,
             );
-            let doc = match source {
-                Source::Invalid => {
-                    return Err(format!("invalid document-paths-v1 reply for {path}"));
-                }
-                Source::Config => registration.config().clone(),
-                Source::Judges => registration.judges().clone(),
-                Source::Projects => registration.projects().clone(),
-                Source::Filemap => registration.filemap().clone(),
-                Source::Workflow => registration.workflow().clone(),
-                Source::Read(endpoint) => reader.document(endpoint, path)?,
+            let doc = match load_document(
+                source,
+                [
+                    registration.config(),
+                    registration.judges(),
+                    registration.projects(),
+                    registration.filemap(),
+                    registration.workflow(),
+                ],
+                || format!("invalid document-paths-v1 reply for {path}"),
+                |endpoint| reader.document(endpoint, path),
+            )? {
+                Document::Registered(value) => value.clone(),
+                Document::Blob(value) => value,
             };
             docs.insert(path.clone(), doc);
         }
         Ok(docs)
     }
 
-    // verus-boundary 76850b3e9196650e54eebba06b0f84e400aeb106bc6ce7e6ca3d0f26ad8c0720 Adapt Mixed judge JSON and the Git reader to named_document, path_available and read_pair.
+    // verus-boundary ce80ca672460eeb794e66c4f7ce0800f967bcd311d4d3d931fda2ca60dbbe5c5 Adapt the Mixed command and JSON documents to read_pair and classify_pair.
     pub(crate) fn for_endpoints(
         root: &Path,
         endpoints: [&Endpoint; 2],
@@ -198,13 +267,15 @@ mod native {
                 .collect();
             documents(side, registration, requested, &available, reader)
         };
-        let (before, after) = read_pair(read(Side::Base, base, &selected.base, reader), || {
+        let pair = read_pair(read(Side::Base, base, &selected.base, reader), || {
             read(Side::Candidate, candidate, &selected.candidate, reader)
-        })?;
-        let paths = delta.iter().map(|d| d.path.as_str()).collect();
-        Ok(invoke(
-            "classify-v1",
-            json!({"base":endpoint(base,&paths),"candidate":endpoint(candidate,&paths),"delta":delta,"before":before,"after":after}),
-        ))
+        });
+        classify_pair(pair, |before, after| {
+            let paths = delta.iter().map(|d| d.path.as_str()).collect();
+            invoke(
+                "classify-v1",
+                json!({"base":endpoint(base,&paths),"candidate":endpoint(candidate,&paths),"delta":delta,"before":before,"after":after}),
+            )
+        })
     }
 }
