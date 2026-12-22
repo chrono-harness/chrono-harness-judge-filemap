@@ -24,6 +24,48 @@ pub struct Consumer {
     pub shared: bool,
 }
 
+pub(crate) fn source_id(id: Option<&str>, same_view: bool) -> (source: Option<&str>)
+    ensures source == if same_view { id } else { None },
+{
+    if same_view { id } else { None }
+}
+
+/// The native set supplies membership in the prior sources for each parent.
+pub(crate) fn consumer(judge: &str, id: Option<&str>, parents: Option<&[(Option<&str>, bool)]>)
+    -> (row: Consumer)
+    ensures
+        row.producer == (id matches Some(name) && name@ == judge@),
+        row.complete == (id is Some && (parents matches Some(list)
+            && forall|i:int| 0 <= i < list.len() ==> (#[trigger] list[i]).0 is Some)),
+        row.direct == (parents matches Some(list) && exists|i:int| 0 <= i < list.len()
+            && ((#[trigger] list[i]).0 matches Some(name) && name@ == judge@)),
+        row.shared == (parents matches Some(list) && exists|i:int| 0 <= i < list.len()
+            && (#[trigger] list[i]).0 is Some && list[i].1),
+{
+    let producer = match id { Some(name) => equal_text(name, judge), None => false };
+    let Some(list) = parents else {
+        return Consumer { producer, complete: false, direct: false, shared: false };
+    };
+    let mut complete = id.is_some();
+    let mut direct = false;
+    let mut shared = false;
+    for i in 0..list.len()
+        invariant
+            complete == (id is Some && forall|j:int| 0 <= j < i ==> (#[trigger] list[j]).0 is Some),
+            direct == (exists|j:int| 0 <= j < i && ((#[trigger] list[j]).0 matches Some(name) && name@ == judge@)),
+            shared == (exists|j:int| 0 <= j < i && (#[trigger] list[j]).0 is Some && list[j].1),
+    {
+        match list[i].0 {
+            Some(name) => {
+                direct = direct || equal_text(name, judge);
+                shared = shared || list[i].1;
+            },
+            None => complete = false,
+        }
+    }
+    Consumer { producer, complete, direct, shared }
+}
+
 /// Omit the view only when a prior source exists, the producer is declared
 /// and every direct consumer already names a source of that same view.
 pub fn must_forward(has_source: bool, rows: &[Consumer]) -> (forward: bool)
@@ -51,6 +93,22 @@ pub fn view_fits(length: usize, limit: usize, trailing: usize) -> (ok: bool)
     ensures ok == (length <= limit && trailing == 0),
 {
     length <= limit && trailing == 0
+}
+
+pub(crate) fn bounded_view(decoded: Result<(Vec<u8>, usize), String>, limit: usize)
+    -> (out: Result<Vec<u8>, String>)
+    ensures match decoded {
+        Err(e) => out == Err(e),
+        Ok((bytes, trailing)) => if bytes.len() <= limit && trailing == 0 {
+            out == Ok(bytes)
+        } else { out matches Err(e) && e@ == "E_PROTOCOL: oversized impact view or trailing gzip data"@ },
+    },
+{
+    let (bytes, trailing) = decoded?;
+    if !view_fits(bytes.len(), limit, trailing) {
+        return Err("E_PROTOCOL: oversized impact view or trailing gzip data".to_owned());
+    }
+    Ok(bytes)
 }
 
 pub fn reply_commits_match(expected: [&str; 2], observed: Option<(&str, &str)>) -> (admitted: bool)
@@ -91,6 +149,48 @@ pub fn reply_fields(provider_error: bool, scheduling: bool, facts: bool,
     else if scheduling && !facts { ReplyFields::MissingFacts }
     else if bound && environments == environment_error { ReplyFields::EnvironmentConflict }
     else { ReplyFields::Views }
+}
+
+/// Protocol errors discard the entire reply. A provider or view error
+/// remains paired with the observations of the authenticated query.
+pub(crate) fn receive_views<T, V, F: FnOnce() -> Result<V, String>>(
+    commits: bool, request: bool, error: Option<Option<String>>, facts: Option<T>,
+    scheduling: bool, bound: bool, environments: bool, environment_error: bool, decode: F,
+) -> (out: Result<(Option<T>, Result<V, String>), &'static str>)
+    requires commits && request && error is None && (!scheduling || facts is Some)
+        && (!bound || environments != environment_error) ==> decode.requires(()),
+    ensures
+        if !commits || !request {
+            out == Err("E_PROTOCOL: registration impact query identity")
+        } else if error == Some(None) {
+            out == Err("invalid registration error")
+        } else {
+            out matches Ok((observed, result)) && observed == facts && match error {
+                Some(Some(message)) => result == Err(message),
+                Some(None) => false,
+                None => if scheduling && facts is None {
+                    result matches Err(e) && e@ == "missing registration scheduling Git facts"@
+                } else if bound && environments == environment_error {
+                    result matches Err(e) && e@ == "missing or conflicting registration environment result"@
+                } else { decode.ensures((), result) },
+            }
+        },
+{
+    if !commits || !request {
+        return Err("E_PROTOCOL: registration impact query identity");
+    }
+    let views = match reply_fields(error.is_some(), scheduling, facts.is_some(),
+        bound, environments, environment_error) {
+        ReplyFields::ProviderError => match error.unwrap() {
+            Some(message) => Err(message),
+            None => return Err("invalid registration error"),
+        },
+        ReplyFields::MissingFacts => Err("missing registration scheduling Git facts".to_owned()),
+        ReplyFields::EnvironmentConflict =>
+            Err("missing or conflicting registration environment result".to_owned()),
+        ReplyFields::Views => decode(),
+    };
+    Ok((facts, views))
 }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -208,29 +308,26 @@ pub(crate) struct Reply {
 
 /// The runner limits wire bytes. Bound the two expanded endpoint views separately.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 418ba6dce7ef7bc9b4037bc121fa2a0f054e795e2a3659bbc521176cc5ab589b Read bounded gzip or plain JSON using compressed_view and view_fits.
+// verus-boundary aefa97a0c5c35f89f733276a61b54b6de5047f171f0bdcf577e855f94835d010 Read plain data or bounded gzip through compressed_view and pass bytes and trailing length to bounded_view.
 pub fn decode_view(bytes: Vec<u8>, limit: u32) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let (json, trailing) = if compressed_view(&bytes) {
+    let decoded = if compressed_view(&bytes) {
         let mut decoder = flate2::bufread::GzDecoder::new(bytes.as_slice());
         let mut result = Vec::new();
         decoder
             .by_ref()
             .take(u64::from(limit) + 1)
             .read_to_end(&mut result)
-            .map_err(|e| format!("E_PROTOCOL: invalid impact view gzip: {e}"))?;
-        (result, decoder.into_inner().len())
+            .map(|_| (result, decoder.into_inner().len()))
+            .map_err(|e| format!("E_PROTOCOL: invalid impact view gzip: {e}"))
     } else {
-        (bytes, 0)
+        Ok((bytes, 0))
     };
-    if !view_fits(json.len(), limit as usize, trailing) {
-        return Err("E_PROTOCOL: oversized impact view or trailing gzip data".into());
-    }
-    Ok(json)
+    bounded_view(decoded, limit as usize)
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary fea0f92616aa11d8caf4787deb44b40a0e05e12ba68d06fcbf03594cd84756b5 Query fixed Git snapshots and Registration, then map reply_commits_match, request_id_matches and reply_fields to JSON.
+// verus-boundary ec9c2bca977308ff715b87007dd4c08bb559eda8f4ba7d080b149fa5e27def54 Read Git snapshots through read_pair and pass Registration JSON fields to receive_views.
 pub(crate) fn read(
     root: &Path,
     reader: &mut Reader,
@@ -239,8 +336,10 @@ pub(crate) fn read(
     request_id: Option<&str>,
     search_path: Option<&str>,
 ) -> Result<Reply, String> {
-    let base = reader.snapshot("base")?;
-    let candidate = reader.snapshot("candidate")?;
+    let (base, candidate) =
+        crate::classification::policy::read_pair(reader.snapshot("base"), || {
+            reader.snapshot("candidate")
+        })?;
     let limits = candidate.values[&candidate.effective_path]["protocol"].clone();
     let originals = [base.originals, candidate.originals];
     let scheduling = operation["scheduling"] == true;
@@ -271,36 +370,26 @@ pub(crate) fn read(
             [base, candidate] => Some((base.as_str()?, candidate.as_str()?)),
             _ => None,
         });
-    if !reply_commits_match(commits, observed)
-        || !crate::request::request_id_matches(
-            request_id,
-            value.get("request_id").map(Value::as_str),
-        )
-    {
-        return Err("E_PROTOCOL: registration impact query identity".into());
-    }
+    let pair = reply_commits_match(commits, observed);
+    let request =
+        crate::request::request_id_matches(request_id, value.get("request_id").map(Value::as_str));
     let git_facts = value
         .as_object_mut()
         .and_then(|object| object.remove("git_facts"));
-    let views = match reply_fields(
-        value.get("error").is_some(),
+    let (git_facts, views) = receive_views(
+        pair,
+        request,
+        value.get("error").map(|e| e.as_str().map(str::to_owned)),
+        git_facts,
         scheduling,
-        git_facts.is_some(),
         request_id.is_some(),
         value.get("environments").is_some(),
         value.get("environment_error").is_some(),
-    ) {
-        ReplyFields::ProviderError => Err(value["error"]
-            .as_str()
-            .ok_or("invalid registration error")?
-            .to_owned()),
-        ReplyFields::MissingFacts => Err("missing registration scheduling Git facts".into()),
-        ReplyFields::EnvironmentConflict => {
-            Err("missing or conflicting registration environment result".into())
-        }
-        ReplyFields::Views => serde_json::from_value(value)
-            .map_err(|e| format!("invalid registration impact view: {e}")),
-    };
+        || {
+            serde_json::from_value(value)
+                .map_err(|e| format!("invalid registration impact view: {e}"))
+        },
+    )?;
     Ok(Reply {
         views,
         git_facts,
@@ -328,25 +417,6 @@ fn processes(value: Value) -> Option<Vec<Value>> {
     match value {
         Value::Array(rows) => Some(rows),
         _ => None,
-    }
-}
-
-#[cfg(not(verus_keep_ghost))]
-impl crate::verified_graph::registration_trace::MergeError {
-    // verus-boundary 8fed02da8033fd44117fdd81a1c40ce7d4f378020aae8d14b4d35ef3298e0ed7 Format the trace merge error for the Git facts protocol.
-    fn diagnostic(self) -> String {
-        use crate::verified_graph::registration_trace::MergeError::*;
-        let reason = match self {
-            UnboundLocal => "unbound local reader",
-            UnboundRegistration => "unbound registration reader",
-            MissingLocal => "missing local processes",
-            MissingRegistration => "missing registration processes",
-            DifferentBinding => "registration and FILEMAP bindings differ",
-            InvalidLocal => "invalid local processes",
-            InvalidRegistration => "invalid registration processes",
-            MissingPrefix => "missing reader prefix",
-        };
-        format!("E_GIT_FACTS: {reason}")
     }
 }
 
@@ -378,7 +448,7 @@ pub(crate) fn with_registration_facts(
 /// A successor can read an earlier identical view only across its own direct
 /// dependency. Incomplete bindings retain the producing judge's original view.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 25aea79eaa4374b4245de7243b9986948f432834fb81f1711860799b8bb0c697 Observe matching JSON outputs and direct dependencies for must_forward.
+// verus-boundary 6e8b530b1997230b3e07241929d401579d8e080b40aaee3aff69bb1e506981d4 Observe JSON field values and set membership for source_id, consumer and must_forward.
 pub fn forward_view(judge: Option<&str>, prior: &Value, judges: &Value, view: &Value) -> bool {
     let (Some(judge), Some(prior), Some(rows)) =
         (judge, prior.as_array(), judges["judges"].as_array())
@@ -387,24 +457,26 @@ pub fn forward_view(judge: Option<&str>, prior: &Value, judges: &Value, view: &V
     };
     let sources: BTreeSet<_> = prior
         .iter()
-        .filter(|row| row["outputs"].get("registration_view") == Some(view))
-        .filter_map(|row| row["judge_id"].as_str())
+        .filter_map(|row| {
+            source_id(
+                row["judge_id"].as_str(),
+                row["outputs"].get("registration_view") == Some(view),
+            )
+        })
         .collect();
+    let mut parents = Vec::new();
     let consumers: Vec<_> = rows
         .iter()
         .map(|row| {
-            let after = row["after"].as_array();
-            Consumer {
-                producer: row["id"] == judge,
-                complete: row["id"].is_string()
-                    && after.is_some_and(|list| list.iter().all(Value::is_string)),
-                direct: after.is_some_and(|list| list.iter().any(|id| id == judge)),
-                shared: after.is_some_and(|list| {
-                    list.iter()
-                        .filter_map(Value::as_str)
-                        .any(|id| sources.contains(id))
-                }),
-            }
+            let after = row["after"].as_array().map(|list| {
+                parents.clear();
+                parents.extend(list.iter().map(|value| {
+                    let id = value.as_str();
+                    (id, id.is_some_and(|name| sources.contains(name)))
+                }));
+                parents.as_slice()
+            });
+            consumer(judge, row["id"].as_str(), after)
         })
         .collect();
     must_forward(!sources.is_empty(), &consumers)

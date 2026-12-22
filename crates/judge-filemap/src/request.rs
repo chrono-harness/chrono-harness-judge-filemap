@@ -41,6 +41,21 @@ pub fn collection_request_matches(checkout_matches: bool, scope: Option<&str>) -
     }
 }
 
+pub(crate) fn require_collection(checkout: bool, scope: Option<&str>, native: bool)
+    -> (out: Result<(), &'static str>)
+    ensures out == if checkout && (scope matches Some(kind) && kind@ == "collect"@) {
+        Ok(())
+    } else if native {
+        Err("FILEMAP native impact requires this checkout and a collection scope")
+    } else {
+        Err("FILEMAP collection requires this checkout and a collection scope")
+    },
+{
+    if collection_request_matches(checkout, scope) { Ok(()) }
+    else if native { Err("FILEMAP native impact requires this checkout and a collection scope") }
+    else { Err("FILEMAP collection requires this checkout and a collection scope") }
+}
+
 /// The observation and close must both succeed before the evaluation is usable.
 /// Keep a successful observation even when close or the evaluation fails.
 pub fn finish_evaluation<T, O, E>(

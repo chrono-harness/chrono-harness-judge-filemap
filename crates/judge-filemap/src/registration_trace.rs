@@ -18,6 +18,32 @@ pub enum MergeError {
     MissingPrefix,
 }
 
+impl MergeError {
+    pub(crate) fn diagnostic(self) -> (text: &'static str)
+        ensures text == match self {
+            Self::UnboundLocal => "E_GIT_FACTS: unbound local reader",
+            Self::UnboundRegistration => "E_GIT_FACTS: unbound registration reader",
+            Self::MissingLocal => "E_GIT_FACTS: missing local processes",
+            Self::MissingRegistration => "E_GIT_FACTS: missing registration processes",
+            Self::DifferentBinding => "E_GIT_FACTS: registration and FILEMAP bindings differ",
+            Self::InvalidLocal => "E_GIT_FACTS: invalid local processes",
+            Self::InvalidRegistration => "E_GIT_FACTS: invalid registration processes",
+            Self::MissingPrefix => "E_GIT_FACTS: missing reader prefix",
+        },
+    {
+        match self {
+            Self::UnboundLocal => "E_GIT_FACTS: unbound local reader",
+            Self::UnboundRegistration => "E_GIT_FACTS: unbound registration reader",
+            Self::MissingLocal => "E_GIT_FACTS: missing local processes",
+            Self::MissingRegistration => "E_GIT_FACTS: missing registration processes",
+            Self::DifferentBinding => "E_GIT_FACTS: registration and FILEMAP bindings differ",
+            Self::InvalidLocal => "E_GIT_FACTS: invalid local processes",
+            Self::InvalidRegistration => "E_GIT_FACTS: invalid registration processes",
+            Self::MissingPrefix => "E_GIT_FACTS: missing reader prefix",
+        }
+    }
+}
+
 pub enum Reader<V, M> {
     Null,
     Other(V),

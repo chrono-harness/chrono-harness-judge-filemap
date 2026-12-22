@@ -88,8 +88,40 @@ fn impact_reply() {
         reply["git_facts"] = Value::Null;
     }
     let mode = std::fs::read_to_string("registration-reply").unwrap_or_default();
+    let trace = json!({"binding":"same","processes":["remote"]});
     match mode.as_str() {
         "" => {}
+        "trace" => reply["git_facts"] = trace,
+        "trace-error" => {
+            reply["git_facts"] = trace;
+            reply["error"] = json!("E_SEMANTIC_SOURCE: with evidence");
+            reply["environment_error"] = json!("late error");
+        }
+        "trace-invalid-error" | "trace-foreign" => {
+            reply["git_facts"] = trace;
+            reply["error"] = json!(false);
+            if mode == "trace-foreign" {
+                reply["request_id"] = json!("foreign");
+            }
+        }
+        "trace-conflict" => {
+            reply["git_facts"] = trace;
+            reply["environment_error"] = json!("conflicting environment");
+        }
+        "trace-mismatch" => {
+            reply["git_facts"] = json!({"binding":"other","processes":["remote"]});
+            reply["error"] = json!("provider error");
+        }
+        "missing-facts" => {
+            reply.as_object_mut().unwrap().remove("git_facts");
+        }
+        "trace-malformed" => {
+            reply["git_facts"] = json!({"binding":"same","processes":false});
+        }
+        "environment-error" => {
+            reply.as_object_mut().unwrap().remove("environments");
+            reply["environment_error"] = json!("environment unavailable");
+        }
         "wrong-identity" => reply["commits"][0] = json!("0".repeat(40)),
         "wrong-candidate" => reply["commits"][1] = json!("0".repeat(40)),
         "wrong-request" => reply["request_id"] = json!("other-request"),

@@ -1002,9 +1002,146 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
             collect(&wrong).unwrap_err(),
             "FILEMAP collection requires this checkout and a collection scope"
         );
+        assert_eq!(
+            native(&wrong, &native_reply).unwrap_err(),
+            "FILEMAP native impact requires this checkout and a collection scope"
+        );
     }
 
     let reply = root.join("registration-reply");
+    let reader = root.join(".git/reader-faults");
+    let log = root.join(".git/reader-log");
+    let recorded = || {
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    fs::write(&reader, "record").unwrap();
+    let mut invalid = request.clone();
+    invalid["base"]["tree"] = json!("0".repeat(40));
+    invalid["candidate"]["tree"] = json!("1".repeat(40));
+    invalid["delta"] = json!([]);
+    assert_eq!(
+        collect(&invalid).unwrap_err(),
+        "fixed endpoint tree mismatch"
+    );
+    let base_check = json!({"op":"verify-tree","endpoint":"base"});
+    let candidate_check = json!({"op":"verify-tree","endpoint":"candidate"});
+    assert_eq!(recorded(), [base_check.clone()]);
+    fs::write(&log, "").unwrap();
+    invalid["base"] = request["base"].clone();
+    assert_eq!(
+        native(&invalid, &native_reply).unwrap_err(),
+        "fixed endpoint tree mismatch"
+    );
+    assert_eq!(recorded(), [base_check.clone(), candidate_check.clone()]);
+    fs::write(&log, "").unwrap();
+    fs::write(&reader, "record snapshot").unwrap();
+    assert_eq!(collect(&request).unwrap_err(), "snapshot rejected at base");
+    assert_eq!(
+        recorded(),
+        [
+            base_check,
+            candidate_check,
+            json!({"op":"delta"}),
+            json!({"op":"registry-snapshot","endpoint":"base"})
+        ]
+    );
+
+    fs::write(&reader, "trace").unwrap();
+    fs::write(&reply, "trace").unwrap();
+    let merged = json!({"binding":"same","processes":["before","remote","after"]});
+    let local = json!({"binding":"same","processes":["before","after"]});
+    let query_cli =
+        || {
+            use std::process::{Command, Stdio};
+            let executable = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"))
+                .with_file_name("chrono-judge-filemap");
+            let mut child = Command::new(executable)
+                .current_dir(&root)
+                .arg("endpoint-tests")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            serde_json::to_writer(child.stdin.take().unwrap(), &json!({
+            "config":CONFIG,"base":base,"candidate":candidate,"scheduling":true,"witnesses":true
+        })).unwrap();
+            child.wait_with_output().unwrap()
+        };
+    let cli = query_cli();
+    assert!(cli.status.success() && cli.stderr.is_empty(), "{cli:?}");
+    let witness: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(witness["witnesses"]["impact"], evidence["impact"]);
+    assert_eq!(witness["git_facts"], merged);
+    assert_eq!(witness["changed_paths"], json!(["src.bin"]));
+    let with_view = evaluate(&request);
+    assert_eq!(with_view["outputs"]["git_facts"], merged);
+    assert_eq!(collect(&request).unwrap()["git_facts"], merged);
+    assert_eq!(schedule(true).unwrap()["git_facts"], merged);
+    assert_eq!(schedule(false).unwrap(), plain);
+    let mut shared = request.clone();
+    shared["judge_id"] = json!("filemap");
+    shared["prior_results"] = json!([{"judge_id":"registration",
+        "outputs":{"registration_view":{"registration":"fixture"}}}]);
+    let reused = evaluate(&shared);
+    assert_eq!(reused["status"], "pass", "{reused}");
+    assert_eq!(reused["outputs"]["impact"], evaluated["outputs"]["impact"]);
+    assert!(reused["outputs"].get("registration_view").is_none());
+    shared["prior_results"][0]["outputs"]["registration_view"] = json!({});
+    assert_eq!(evaluate(&shared), with_view);
+
+    for (fault, code, message, facts) in [
+        ("trace-error", "E_SEMANTIC_SOURCE", "with evidence", &merged),
+        (
+            "trace-conflict",
+            "E_INPUT",
+            "conflicting registration environment result",
+            &merged,
+        ),
+        (
+            "trace-invalid-error",
+            "E_INPUT",
+            "invalid registration error",
+            &local,
+        ),
+        ("trace-foreign", "E_INPUT", "query identity", &local),
+        (
+            "environment-error",
+            "E_INPUT",
+            "environment unavailable",
+            &local,
+        ),
+    ] {
+        fs::write(&reply, fault).unwrap();
+        let out = evaluate(&request);
+        assert_error(&out, code, message);
+        assert_eq!(&out["outputs"]["git_facts"], facts, "{out}");
+        assert!(out["outputs"].get("registration_view").is_none());
+    }
+    for (fault, reason) in [
+        ("trace-mismatch", "registration and FILEMAP bindings differ"),
+        ("trace-malformed", "invalid registration processes"),
+    ] {
+        fs::write(&reply, fault).unwrap();
+        let out = evaluate(&request);
+        assert_error(&out, "E_INPUT", &format!("E_GIT_FACTS: {reason}"));
+        assert_eq!(out["outputs"], json!({}));
+    }
+    fs::write(&reply, "missing-facts").unwrap();
+    let cli = query_cli();
+    assert_eq!(cli.status.code(), Some(2));
+    assert!(cli.stdout.is_empty());
+    assert_eq!(cli.stderr, b"missing registration scheduling Git facts\n");
+    assert_eq!(
+        schedule(true).unwrap_err(),
+        "missing registration scheduling Git facts"
+    );
+    assert_eq!(schedule(false).unwrap(), plain);
+    fs::write(&reader, "").unwrap();
     for fault in ["wrong-identity", "wrong-candidate"] {
         fs::write(&reply, fault).unwrap();
         let error = "E_PROTOCOL: registration impact query identity";
@@ -1031,7 +1168,6 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
         "E_SEMANTIC_SOURCE: evidence rejected",
     );
 
-    let reader = root.join(".git/reader-faults");
     fs::write(&reader, "observation close").unwrap();
     let result = evaluate(&request);
     assert_error(&result, "E_INPUT", "observation failed");
@@ -4750,6 +4886,12 @@ fn registration_view_is_forwarded_only_when_a_successor_needs_this_copy() {
         Some("filemap"),
         &prior,
         &bindings(json!(false)),
+        &view
+    ));
+    assert!(forward_view(
+        Some("filemap"),
+        &prior,
+        &bindings(json!(["filemap", "registration", null])),
         &view
     ));
 }
