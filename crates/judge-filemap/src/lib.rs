@@ -8,6 +8,50 @@ use vstd::prelude::*;
 use super::RequiredTest;
 
 verus! {
+/// Do not start the dependent read after a failed prerequisite.
+fn after_check<T, F: FnOnce() -> Result<T, String>>(
+    check: Result<(), String>, run: F,
+) -> (out: Result<T, String>)
+    requires check is Ok ==> run.requires(()),
+    ensures match check {
+        Err(e) => out == Err(e),
+        Ok(()) => run.ensures((), out),
+    },
+{
+    check?;
+    run()
+}
+
+/// An unscoped request keeps the original inventory intact.
+fn project_impact<T, F: FnOnce(T) -> Result<T, String>>(
+    scoped: bool, impact: T, project: F,
+) -> (out: Result<T, String>)
+    requires scoped ==> project.requires((impact,)),
+    ensures if scoped { project.ensures((impact,), out) } else { out == Ok(impact) },
+{
+    if scoped { project(impact) } else { Ok(impact) }
+}
+
+fn emit_view<T>(forward: bool, view: T) -> (out: Option<T>)
+    ensures out == if forward { Some(view) } else { None },
+{
+    if forward { Some(view) } else { None }
+}
+
+fn observed_facts<T, F: FnOnce(&T) -> bool>(facts: Option<T>, is_null: F) -> (out: Option<T>)
+    requires facts matches Some(value) ==> is_null.requires((&value,)),
+    ensures match facts {
+        None => out is None,
+        Some(value) => (out == Some(value) && is_null.ensures((&value,), false))
+            || (out is None && is_null.ensures((&value,), true)),
+    },
+{
+    match facts {
+        Some(value) => if is_null(&value) { None } else { Some(value) },
+        None => None,
+    }
+}
+
 pub fn admit_native(expected: &str, actual: &str, pair: bool, env: bool)
     -> (result: Result<(), &'static str>)
     ensures result == if expected@.len() == 0 || expected@ != actual@ {
@@ -568,7 +612,7 @@ pub fn produce(
 /// Final admission continues to use produce_for_request with actual validated inputs.
 /// Query declaration-level test obligations from two fixed commits of this host.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 89166736ad8cf63af7728653dd6a226467f407ea8ed995af17fcb9ba4eea6a58 Read fixed Git snapshots, call Registration and Mixed, encode the scheduling_paths projection and optional witnesses.
+// verus-boundary b4a697ed865fd3a81475b637bc22293a3c501bf12738e4e62572e2605268f601 Adapt Git and Registration to project_impact and scheduling_paths, then encode witnesses and observations.
 pub fn endpoint_tests(root: &std::path::Path, input: impl std::io::Read) -> Result<Value, String> {
     #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -603,11 +647,14 @@ pub fn endpoint_tests(root: &std::path::Path, input: impl std::io::Read) -> Resu
         &mut reader,
         None,
     )?;
-    let (mut impact, findings) = produce(&views, &delta, changes);
+    let (impact, findings) = produce(&views, &delta, changes);
+    let impact = project_impact(query.witnesses, impact, |mut impact| {
+        scope_impact(&mut impact)?;
+        Ok(impact)
+    })?;
     let mut result =
         json!({"tests":impact.tests,"retired_tests":impact.retired_tests,"findings":findings});
     if query.witnesses {
-        scope_impact(&mut impact)?;
         result["witnesses"] = json!({
             "base": query.base,
             "candidate": query.candidate,
@@ -631,7 +678,7 @@ pub fn endpoint_tests(root: &std::path::Path, input: impl std::io::Read) -> Resu
 /// Scheduling projects fixed endpoints. Collection projects the caller's validated
 /// registration view and effective inputs, including historical conversion.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a8f5043ea30cbbde42e9564fbe3913dae69c94a093fb15073a9dc0b0c119b7cc Decode collection_request_matches inputs, read Git and Registration views and emit the selected tests and process evidence.
+// verus-boundary ed282186405b137d5212b6fd0ba65deba4f79973d3a18aa9dba61692b256659a Read fixed endpoints and Registration after require_collection, then encode selected tests and process facts.
 pub fn collection_tests(
     root: &std::path::Path,
     input: impl std::io::Read,
@@ -644,12 +691,11 @@ pub fn collection_tests(
     }
     let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     let req = &Request::new(query.request)?;
-    if !request::collection_request_matches(
+    request::require_collection(
         req.candidate.root == root,
         req.scope.as_ref().and_then(|s| s["kind"].as_str()),
-    ) {
-        return Err("FILEMAP collection requires this checkout and a collection scope".into());
-    }
+        false,
+    )?;
     let mut reader = runtime::Reader::open(root, json!({"mode":"request","request":req.raw}))?;
     verify_request_endpoints(req, &mut reader)?;
     let reply = registration::read(
@@ -675,7 +721,7 @@ pub fn collection_tests(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary b13bc738fba0823a97362888fc1154305088af0c91ea018042bb912b662a2ac6 Decode the supplied registration pair, call admit_native and read fixed Git facts for the native response.
+// verus-boundary b63bc9d5050d02daad370cd8527a69de8410256bbe5955b4d10a19fd1d908b72 Read typed native views and Git facts after require_collection and admit_native, then encode the impact.
 pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Result<Value, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -692,12 +738,11 @@ pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Resul
     }
     let query: Query = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let req = Request::new(query.request)?;
-    if !request::collection_request_matches(
+    request::require_collection(
         req.candidate.root == root,
         req.scope.as_ref().and_then(|scope| scope["kind"].as_str()),
-    ) {
-        return Err("FILEMAP native impact requires this checkout and a collection scope".into());
-    }
+        true,
+    )?;
     let registration = query.registration;
     admit_native(
         &query.native_request_id,
@@ -717,7 +762,7 @@ pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Resul
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7b9547240278ac75d680ab5e1c45bfdf49edb83259af4e7bb5362a45f413e678 Request classification from Mixed and pass environment_result and the scoped JSON projection to the caller.
+// verus-boundary 2834fb6990f07e9c7388ad204b2afec9aa1841670c7c2f8d238286738559cfbd Adapt Mixed and environment observations to after_check and project_impact with the native scoped inventory.
 fn produce_for_request(
     req: &Request,
     views: &Views,
@@ -731,15 +776,18 @@ fn produce_for_request(
         reader,
         path,
     )?;
-    environment_result(views.environment_error.as_ref())?;
-    let (mut impact, findings) = produce(views, &req.delta, changes);
-    if req.scope.is_some() {
+    let (impact, findings) =
+        after_check(environment_result(views.environment_error.as_ref()), || {
+            Ok(produce(views, &req.delta, changes))
+        })?;
+    let impact = project_impact(req.scope.is_some(), impact, |mut impact| {
         scope_impact(&mut impact)?;
-    }
+        Ok(impact)
+    })?;
     Ok((impact, findings))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 439e208dd2d33d3804f3baa022f53ca6f0c3fe39bf53e3522d2deb566b9219ea Decode stdin and encode the decision from finish_evaluation, evaluation_code and evaluated_status with observed Git facts.
+// verus-boundary 9918c5cfe0bdaaa7339f46f2c72625193bc9ab6ea4e2b6a7f866d7f6d184f2c3 Read the request and encode finish_evaluation, observed_facts, evaluated_status and evaluation_code.
 pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
     let envelope: Value = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     let req = Request::new(envelope["request"].clone())?;
@@ -756,7 +804,7 @@ pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
             .observation()
             .and_then(|local| registration::with_registration_facts(local, position, remote));
         let (facts, result) = request::finish_evaluation(observation, reader.close(), result);
-        if let Some(facts) = facts.filter(|facts| !facts.is_null()) {
+        if let Some(facts) = observed_facts(facts, Value::is_null) {
             outputs.insert("git_facts".into(), facts);
         }
         result
@@ -788,16 +836,23 @@ pub fn decision(input: impl std::io::Read) -> Result<Value, String> {
     Ok(json!({"status":status,"findings":findings,"outputs":outputs}))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3024087d3eb211980d346e4c55ad73436fd568e3fbbfd8ab3193d1b06c1280e8 Read both tree IDs and Git DELTA in request order for admit_tree and admit_delta.
+// verus-boundary 354a9e4808dc1f361401084589fc35361a49e5279122719a7486a39c44138d8e Read Git trees through read_pair and only load the ordered DELTA through after_check for admit_delta.
 fn verify_request_endpoints(req: &Request, reader: &mut runtime::Reader) -> Result<(), String> {
-    verified_graph::admit_tree(&req.base.tree, &reader.verify_tree("base")?)?;
-    verified_graph::admit_tree(&req.candidate.tree, &reader.verify_tree("candidate")?)?;
-    verified_graph::admit_delta(&req.delta, &reader.delta()?)?;
-    Ok(())
+    let mut check = |side, expected: &str| -> Result<(), String> {
+        verified_graph::admit_tree(expected, &reader.verify_tree(side)?)?;
+        Ok(())
+    };
+    let trees = classification::policy::read_pair(check("base", &req.base.tree), || {
+        check("candidate", &req.candidate.tree)
+    });
+    after_check(trees.map(|_| ()), || {
+        verified_graph::admit_delta(&req.delta, &reader.delta()?)?;
+        Ok(())
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d2f8055f0ed2bc7043dd25f58ee27b0c5e13bc2a10e87fa8e46ba1fffe72ea14 Read bound Git and Registration views and attach the must_forward result to the impact response.
+// verus-boundary f4ed687c3de0360dfffaa2dcba64e33d1589d7756efdf976347e7ba03acb30e3 Adapt the request and Registration views to required_registration_view, forward_view and emit_view.
 fn evaluate(
     req: &Request,
     reader: &mut runtime::Reader,
@@ -823,5 +878,5 @@ fn evaluate(
         views.candidate.judges(),
         &view,
     );
-    Ok((impact, findings, forward.then_some(view)))
+    Ok((impact, findings, emit_view(forward, view)))
 }

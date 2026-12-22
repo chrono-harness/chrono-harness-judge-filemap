@@ -138,25 +138,44 @@ fn main() {
             println!("{}", json!({"Ok":{"bound":false}}));
             io::stdout().flush().unwrap();
             let mut observations = 0;
+            let faults = std::fs::read_to_string(".git/reader-faults").unwrap_or_default();
             for line in input.lines() {
                 let q: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                if faults.contains("record") {
+                    let mut log = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(".git/reader-log")
+                        .unwrap();
+                    writeln!(log, "{q}").unwrap();
+                }
                 let response = if q["op"] == "observation" {
                     observations += 1;
-                    let faults = std::fs::read_to_string(".git/reader-faults").unwrap_or_default();
                     if refuse_final_observation(observations, faults.contains("observation")) {
                         Err("observation failed".to_owned())
+                    } else if faults.contains("trace") {
+                        let local = if observations == 1 {
+                            json!(["before"])
+                        } else {
+                            json!(["before", "after"])
+                        };
+                        Ok(json!({"binding":"same","processes":local}))
                     } else if faults.contains("facts") {
                         Ok(json!({"processes":[{"observations": observations}]}))
                     } else {
                         Ok(Value::Null)
                     }
+                } else if q["op"] == "registry-snapshot" && faults.contains("snapshot") {
+                    Err(format!(
+                        "snapshot rejected at {}",
+                        q["endpoint"].as_str().unwrap()
+                    ))
                 } else {
                     operation(&header, &q)
                 };
                 println!("{}", serde_json::to_string(&response).unwrap());
                 io::stdout().flush().unwrap();
             }
-            let faults = std::fs::read_to_string(".git/reader-faults").unwrap_or_default();
             if faults.contains("close") {
                 std::process::exit(9);
             }

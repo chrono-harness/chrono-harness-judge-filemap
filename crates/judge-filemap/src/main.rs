@@ -17,6 +17,17 @@ pub fn query_usage(op: &Operation, argc: usize) -> (invalid: bool)
     argc != 1 && !matches!(op, Operation::Judge | Operation::Version)
 }
 
+fn write_query<T, E, W: FnOnce(T) -> Result<(), E>>(query: Result<T, E>, write: W)
+    -> (out: Result<(), E>)
+    requires query matches Ok(value) ==> write.requires((value,)),
+    ensures match query {
+        Err(e) => out == Err(e),
+        Ok(value) => write.ensures((value,), out),
+    },
+{
+    write(query?)
+}
+
 pub fn finish<E,F: FnOnce(E)>(result: Result<(),E>, report: F) -> (status: u8)
     requires result is Err ==> report.requires((result.unwrap_err(),)),
     ensures status == if result is Ok { 0u8 } else { 2u8 },
@@ -49,7 +60,7 @@ pub fn operation(first: Option<&str>, argc: usize) -> (op: Operation)
 use std::io::Write;
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8aa9f3e0db5a655102d5b752b9fd15dc279af033644265c158a0d856faa45575 Read OS arguments, invoke operation and query_usage, then route native streams through finish or exec the runner.
+// verus-boundary f6581ed2e1cbb50cc66b7339639da11188bdb0ccc2c2902824269a73fcbbfee2 Read OS arguments and route operation and query_usage through native exec or write_query and finish.
 fn main() -> std::process::ExitCode {
     use std::os::unix::process::CommandExt;
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -96,7 +107,7 @@ fn main() -> std::process::ExitCode {
             Operation::Judge | Operation::Prepare | Operation::Version => unreachable!(),
         };
         let mut output = std::io::stdout().lock();
-        let result = value.and_then(|value| {
+        let result = write_query(value, |value| {
             serde_json::to_writer(&mut output, &value).map_err(|e| e.to_string())?;
             output.flush().map_err(|e| e.to_string())
         });
