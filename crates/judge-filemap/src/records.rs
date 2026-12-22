@@ -232,6 +232,31 @@ pub fn declares_name(names: &[&str], declared: &str) -> (found: bool)
     false
 }
 
+/// Retain every named unit once in declaration order, even with repeated owners.
+fn shared_units<'a, T>(owners: &[&str], units: &'a [(&str, T)]) -> (selected: Vec<&'a T>)
+    ensures selected@ == units@.filter(|row: (&str, T)| exists|j: int| 0 <= j < owners.len()
+        && (#[trigger] owners@[j])@ == row.0@).map_values(|row: (&str, T)| &row.1),
+{
+    let mut selected = Vec::new();
+    for i in 0..units.len()
+        invariant selected@ == units@.take(i as int).filter(|row: (&str, T)| exists|j: int| 0 <= j < owners.len()
+            && (#[trigger] owners@[j])@ == row.0@).map_values(|row: (&str, T)| &row.1),
+    {
+        let row = &units[i];
+        if declares_name(owners, row.0) {
+            selected.push(&row.1);
+        }
+        proof {
+            let prefix = units@.take(i as int);
+            assert(units@.take(i as int + 1) =~= prefix.push(*row));
+            prefix.lemma_filter_push(*row, |row: (&str, T)| exists|j: int| 0 <= j < owners.len()
+                && (#[trigger] owners@[j])@ == row.0@);
+        }
+    }
+    assert(units@.take(units.len() as int) =~= units@);
+    selected
+}
+
 /// A claim affects a plan when an operation in that plan is named by the claim's conflict set.
 pub fn plan_has_claim(operations: &[&str], affected: &[&str]) -> (found: bool)
     ensures found == (exists|i: int, j: int| 0 <= i < operations.len() && 0 <= j < affected.len()
@@ -985,7 +1010,7 @@ fn declared_names(value: &Value) -> Vec<&str> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7abd31369c9084e137650d74609378a03602194514a65646bf53d7bc38bfc47b Adapt five JSON documents to inventory_rule, record_target, eligible_owners, setting_pointer and the verified plan and claim selectors.
+// verus-boundary b2991eeafac885c2cc46379f7005f7199a5bfdd9230b33bf3718459dbccc43b0 Adapt five JSON documents to inventory_rule and the verified record, plan and claim selectors. Union the target sets selected by shared_units.
 pub fn inventory(
     r: &Endpoint,
     nodes: &BTreeMap<String, NodeView>,
@@ -1108,6 +1133,7 @@ pub fn inventory(
                     // Ownership and shared-operation changes seed only explicitly
                     // named plans at both endpoints.  A test alias alone is not an
                     // execution edge, so retain its registered producer identities.
+                    let mut units = Vec::new();
                     for (unit, definition) in v["units"].as_object().into_iter().flatten() {
                         let unit_pointer = format!("/execution_units/units/{}", escape(unit));
                         let members = format!("unit_tests/{}", escape(unit));
@@ -1127,32 +1153,21 @@ pub fn inventory(
                                 owners,
                             );
                         }
-                        // Unit-wide settings such as the report destination affect every member.
-                        add("units", unit, unit_pointer, &settings, targets);
+                        units.push((unit.as_str(), (unit_pointer, settings, targets)));
                     }
                     for (operation, owners) in
                         v["shared_operations"].as_object().into_iter().flatten()
                     {
-                        let mut targets = BTreeSet::new();
-                        for owner in owners
+                        let names: Vec<_> = owners
                             .as_array()
                             .into_iter()
                             .flatten()
                             .filter_map(Value::as_str)
-                        {
-                            for test in v["units"][owner]["tests"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str)
-                            {
-                                targets.extend(plan_targets(
-                                    test,
-                                    r.filemap()["execution_plans"].get(test),
-                                    nodes,
-                                ));
-                            }
-                        }
+                            .collect();
+                        let targets = shared_units(&names, &units)
+                            .into_iter()
+                            .flat_map(|(_, _, targets)| targets.iter().cloned())
+                            .collect();
                         add(
                             "shared_operations",
                             operation,
@@ -1160,6 +1175,9 @@ pub fn inventory(
                             owners,
                             targets,
                         );
+                    }
+                    for (unit, (pointer, settings, targets)) in units {
+                        add("units", unit, pointer, &settings, targets);
                     }
                     for field in ["collection_limits", "report_path"] {
                         add(

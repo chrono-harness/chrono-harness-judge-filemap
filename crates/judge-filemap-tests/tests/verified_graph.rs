@@ -344,6 +344,65 @@ fn unit_membership_changes_reach_only_the_changed_plan_while_report_changes_reac
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn shared_operation_changes_follow_only_declared_units_at_both_endpoints() {
+    use serde_json::json;
+    let id = "/records/config/shared_operations/build~1shared";
+    for (before, after, old, new, expected) in [
+        (
+            json!([]),
+            json!(["one", "one", "missing", null]),
+            vec![],
+            vec!["project:p", "project:t"],
+            vec!["test:t"],
+        ),
+        (
+            json!(["two"]),
+            json!([]),
+            vec!["project:p2", "project:t2"],
+            vec![],
+            vec!["test:t2"],
+        ),
+        (
+            json!(["one"]),
+            json!(["two"]),
+            vec!["project:p", "project:t"],
+            vec!["project:p2", "project:t2"],
+            vec!["test:t", "test:t2"],
+        ),
+        (
+            json!([]),
+            json!(["two", "one"]),
+            vec![],
+            vec!["project:p", "project:p2", "project:t", "project:t2"],
+            vec!["test:t", "test:t2"],
+        ),
+    ] {
+        let mut views = support::views("assigned_units", "assigned_units");
+        views.base.config["execution_units"]["shared_operations"]["build/shared"] = before;
+        views.candidate.config["execution_units"]["shared_operations"]["build/shared"] = after;
+        let (impact, findings) =
+            chrono_judge_filemap::produce(&views, &[], support_classification::reply(&[]));
+        assert!(findings.is_empty(), "{findings:?}");
+        let pair = &impact.records[id];
+        for (row, targets) in [(&pair.base, old), (&pair.candidate, new)] {
+            assert_eq!(
+                row.as_ref()
+                    .unwrap()
+                    .targets
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                targets
+            );
+        }
+        assert_eq!(impact.tests, expected);
+        assert_eq!(impact.changes.len(), 1);
+        assert_eq!(impact.changes[0].record, id);
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests() {
     let run = |base, candidate| {
         chrono_judge_filemap::produce(
@@ -610,8 +669,8 @@ fn unscoped_wire_restores_all_nodes_including_changed_and_unreached_files() {
     use serde_json::json;
     let (mut impact, _) = chrono_judge_filemap::produce(
         &support::views("standard", "standard"),
-        &[],
-        support_classification::reply(&[]),
+        &[support::delta("src.bin")],
+        support_classification::reply(&["src.bin"]),
     );
     let owner = impact
         .records
@@ -655,6 +714,7 @@ fn unscoped_wire_restores_all_nodes_including_changed_and_unreached_files() {
     let packed = wire_impact(impact).unwrap();
     assert!(packed.get("inventory_sha256").is_none());
     assert!(packed["full_inventory_v1"]["gzip_hex"].is_string());
+    check_packed_cost(&packed, &original, "/full_inventory_v1/sha256");
     assert!(serde_json::to_vec(&packed).unwrap().len() < original.len() / 5);
     let restored = decode_impact(packed.clone()).unwrap();
     assert_eq!(serde_json::to_vec(&restored).unwrap(), original);
@@ -812,6 +872,7 @@ fn indexed_targets_round_trip_every_endpoint_and_reject_invalid_evidence() {
             .to_string()
     };
     let mut damaged = packed.clone();
+    check_packed_cost(&packed, &original, "/records/records_sha256");
     damaged["records"]["records_sha256"] = json!("different");
     assert!(reject(damaged).contains("digest mismatch"));
     let mut damaged = packed.clone();
@@ -1145,24 +1206,29 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
     fs::write(&reply, "trace").unwrap();
     let merged = json!({"binding":"same","processes":["before","remote","after"]});
     let local = json!({"binding":"same","processes":["before","after"]});
-    let query_cli =
-        || {
-            use std::process::{Command, Stdio};
-            let executable = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"))
-                .with_file_name("chrono-judge-filemap");
-            let mut child = Command::new(executable)
-                .current_dir(&root)
-                .arg("endpoint-tests")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            serde_json::to_writer(child.stdin.take().unwrap(), &json!({
-            "config":CONFIG,"base":base,"candidate":candidate,"scheduling":true,"witnesses":true
-        })).unwrap();
-            child.wait_with_output().unwrap()
-        };
+    let run_cli = |operation: &str, input: Value| {
+        use std::process::{Command, Stdio};
+        let executable = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"))
+            .with_file_name("chrono-judge-filemap");
+        let mut child = Command::new(executable)
+            .current_dir(&root)
+            .arg(operation)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let query_cli = || {
+        run_cli(
+            "endpoint-tests",
+            json!({
+                "config":CONFIG,"base":base,"candidate":candidate,"scheduling":true,"witnesses":true
+            }),
+        )
+    };
     let cli = query_cli();
     assert!(cli.status.success() && cli.stderr.is_empty(), "{cli:?}");
     let witness: Value = serde_json::from_slice(&cli.stdout).unwrap();
@@ -1174,6 +1240,43 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
     assert_eq!(collect(&request).unwrap()["git_facts"], merged);
     assert_eq!(schedule(true).unwrap()["git_facts"], merged);
     assert_eq!(schedule(false).unwrap(), plain);
+    let migration = json!({"units":["one","two"],"originals":{
+        "schema":"chrono-full-collection/v1",
+        "reports":[{"unit":"one","path":"one.json","sha256":"a".repeat(64)},
+                   {"unit":"two","path":"two.json","sha256":"b".repeat(64)}]
+    }});
+    fs::write(root.join("expected-migration"), bytes(migration.clone())).unwrap();
+    fs::write(&reply, "migration").unwrap();
+    let mut query = json!({"request":request,"migration":migration});
+    query["request"]["scope"]["manifest"] = json!("manifest.json");
+    let migrated = run_cli("collection-tests-v1", query.clone());
+    assert!(
+        migrated.status.success() && migrated.stderr.is_empty(),
+        "{migrated:?}"
+    );
+    let result: Value = serde_json::from_slice(&migrated.stdout).unwrap();
+    assert_eq!(result["git_facts"], merged);
+    assert_eq!(result["tests"], collected["tests"]);
+    assert_eq!(result["findings"], json!([]));
+    let path = json!("environment:PATH");
+    assert!(!collected["reached"].as_array().unwrap().contains(&path));
+    assert!(result["reached"].as_array().unwrap().contains(&path));
+    let rejected = |input: Value, expected: &str| {
+        let out = run_cli("collection-tests-v1", input);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains(expected), "{err}");
+    };
+    let mut changed = query.clone();
+    changed["migration"]["originals"]["reports"][1]["sha256"] = json!("c".repeat(64));
+    let missing = "missing original migration inputs for the selected units";
+    rejected(changed, missing);
+    query["migration"]["units"] = json!(["two", "one"]);
+    rejected(query.clone(), missing);
+    query["request"]["delta"] = json!([]);
+    rejected(query, "DELTA differs from fixed endpoints");
+    fs::write(&reply, "trace").unwrap();
     let mut shared = request.clone();
     shared["judge_id"] = json!("filemap");
     shared["prior_results"] = json!([{"judge_id":"registration",
@@ -1302,42 +1405,51 @@ fn version_reports_stdout_write_failure() {
 }
 
 #[cfg(all(test, not(verus_keep_ghost)))]
-#[test]
-fn cost_preparation_binds_prior_impacts_and_registration_reply() {
-    use serde_json::json;
-    use std::{collections::BTreeMap, fs};
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let bin = root.join("bin");
-    fs::create_dir(&bin).unwrap();
-    let runner = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"));
-    std::os::unix::fs::symlink(runner, bin.join("chrono-harness")).unwrap();
-    std::os::unix::fs::symlink(
-        env!("CARGO_BIN_EXE_chrono-test-registration"),
-        bin.join("chrono-judge-registration"),
-    )
-    .unwrap();
-    let (impact, _) = chrono_judge_filemap::produce(
-        &support::views("standard", "standard"),
-        &[support::delta("src.bin")],
-        support_classification::reply(&["src.bin"]),
-    );
-    let impact = serde_json::to_value(impact).unwrap();
-    let matched = json!({"outputs":{"impact":impact}});
-    let absent = json!({"outputs":{}});
-    let mut changed = matched.clone();
-    changed["outputs"]["impact"]["limits"] = json!(["different"]);
-    let replies: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("fixtures/cost-registration-replies.json")).unwrap();
-    let base = json!({"commit":"a".repeat(40),"tree":"d".repeat(40),"root":root});
-    let endpoint = json!({"commit":"b".repeat(40),"tree":"c".repeat(40),"root":root});
-    let request = json!({
-        "request_id":"cost-check","base":base,"candidate":endpoint,"delta":impact["delta"],
-        "impact":impact,"prior_results":[matched],"registries":{"digest":"registry"},"context":{"sha256":"context"},
-        "observations":{"environment":{"effective":{"PATH":bin}}}
-    });
-    let protocol = json!({"timeout_seconds":30,"stdout_limit_bytes":100000});
-    let invoke = |operation: &str, input: &[u8]| {
+struct CostQuery {
+    root: tempfile::TempDir,
+    replies: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+impl CostQuery {
+    fn new() -> Self {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let runner = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"));
+        std::os::unix::fs::symlink(runner, bin.join("chrono-harness")).unwrap();
+        std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_chrono-test-registration"),
+            bin.join("chrono-judge-registration"),
+        )
+        .unwrap();
+        let replies =
+            serde_json::from_str(include_str!("fixtures/cost-registration-replies.json")).unwrap();
+        Self {
+            root: temp,
+            replies,
+        }
+    }
+
+    fn request(&self, impact: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        let root = self.root.path();
+        let bin = root.join("bin");
+        let base = json!({"commit":"a".repeat(40),"tree":"d".repeat(40),"root":root});
+        let endpoint = json!({"commit":"b".repeat(40),"tree":"c".repeat(40),"root":root});
+        json!({
+            "request_id":"cost-check","base":base,"candidate":endpoint,"delta":impact["delta"],
+            "impact":impact,"prior_results":[{"outputs":{"impact":impact}}],"registries":{"digest":"registry"},"context":{"sha256":"context"},
+            "observations":{"environment":{"effective":{"PATH":bin}}}
+        })
+    }
+
+    fn invoke(&self, operation: &str, input: &[u8]) -> std::process::Output {
+        let root = self.root.path();
+        let bin = root.join("bin");
+        let runner = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"));
         use std::io::Write;
         use std::process::{Command, Stdio};
         let executable = runner
@@ -1356,16 +1468,103 @@ fn cost_preparation_binds_prior_impacts_and_registration_reply() {
             .unwrap();
         child.stdin.take().unwrap().write_all(input).unwrap();
         child.wait_with_output().unwrap()
-    };
-    let query = |op, req: &serde_json::Value, policy: &serde_json::Value, reply: &str| {
+    }
+
+    fn query(
+        &self,
+        op: &str,
+        req: &serde_json::Value,
+        policy: &serde_json::Value,
+        reply: &str,
+    ) -> serde_json::Value {
+        use serde_json::json;
+        use std::fs;
+        let root = self.root.path();
         fs::write(root.join("cost-request"), serde_json::to_vec(req).unwrap()).unwrap();
-        fs::write(root.join("cost-reply"), &replies[reply]).unwrap();
+        fs::write(root.join("cost-reply"), &self.replies[reply]).unwrap();
         let envelope = json!({"request":req,"protocol":policy});
-        let out = invoke(op, &serde_json::to_vec(&envelope).unwrap());
+        let out = self.invoke(op, &serde_json::to_vec(&envelope).unwrap());
         assert!(out.status.success() && out.stderr.is_empty(), "{:?}", out);
         let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(value["request_id"], "cost-check");
         value
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+fn check_packed_cost(packed: &serde_json::Value, plain: &[u8], digest: &str) {
+    use serde_json::json;
+    let fixture = CostQuery::new();
+    let run = |req: &serde_json::Value, reply: &str| {
+        fixture.query(
+            "cost-inputs-v1",
+            req,
+            &json!({"timeout_seconds":30,"stdout_limit_bytes":100000}),
+            reply,
+        )
+    };
+    let mut request = fixture.request(packed);
+    let result = run(&request, "complete");
+    let expected = chrono_judge_filemap::impact_summary(plain).unwrap();
+    assert_eq!(expected["tests"], json!(["test:t"]));
+    assert_eq!(result["result"]["Ok"]["impact"], expected);
+    assert_eq!(
+        result["outputs"]["git_facts"]["generation"],
+        json!(u64::MAX)
+    );
+
+    let mut other = packed.clone();
+    *other.pointer_mut(digest).unwrap() = json!("wrong");
+    request["prior_results"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"outputs":{"impact":other}}));
+    let conflict = run(&request, "complete");
+    assert_eq!(
+        conflict["result"]["Err"],
+        "E_IMPACT: missing or conflicting bound FILEMAP output"
+    );
+    assert_eq!(conflict["outputs"], result["outputs"]);
+
+    request["impact"] = other;
+    request.as_object_mut().unwrap().remove("prior_results");
+    let damaged = run(&request, "complete");
+    let reason = damaged["result"]["Err"].as_str().unwrap();
+    assert!(
+        reason.starts_with("E_IMPACT: ") && reason.contains("digest mismatch"),
+        "{reason}"
+    );
+    assert_eq!(damaged["outputs"], result["outputs"]);
+    assert_eq!(
+        run(&request, "error")["result"]["Err"],
+        "registration rejected"
+    );
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn cost_preparation_binds_prior_impacts_and_registration_reply() {
+    use serde_json::json;
+    use std::fs;
+    let fixture = CostQuery::new();
+    let root = fixture.root.path();
+    let (impact, _) = chrono_judge_filemap::produce(
+        &support::views("standard", "standard"),
+        &[support::delta("src.bin")],
+        support_classification::reply(&["src.bin"]),
+    );
+    let impact = serde_json::to_value(impact).unwrap();
+    let matched = json!({"outputs":{"impact":impact}});
+    let absent = json!({"outputs":{}});
+    let mut changed = matched.clone();
+    changed["outputs"]["impact"]["limits"] = json!(["different"]);
+    let request = fixture.request(&impact);
+    let base = &request["base"];
+    let endpoint = &request["candidate"];
+    let protocol = json!({"timeout_seconds":30,"stdout_limit_bytes":100000});
+    let invoke = |operation: &str, input: &[u8]| fixture.invoke(operation, input);
+    let query = |op: &str, req: &serde_json::Value, policy: &serde_json::Value, reply: &str| {
+        fixture.query(op, req, policy, reply)
     };
     let prepare = |prior: serde_json::Value, delta: &serde_json::Value, reply: &str| {
         let mut req = request.clone();
