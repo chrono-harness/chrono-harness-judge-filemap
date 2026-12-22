@@ -1913,6 +1913,10 @@ fn findings_keep_the_first_workflow_declaration_of_the_same_edge() {
 }
 
 #[cfg(verus_keep_ghost)]
+#[path = "support/mixed.rs"]
+mod mixed_fixture;
+
+#[cfg(verus_keep_ghost)]
 #[path = "support/registration.rs"]
 mod registration_fixture;
 

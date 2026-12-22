@@ -1,16 +1,43 @@
 //! Process replacement for the FILEMAP endpoint test's two classifier calls.
+#![allow(unexpected_cfgs)]
+use vstd::prelude::*;
+
+verus! {
+enum Query { Documents, Classify, Invalid }
+
+fn query(count: usize, command: &str) -> (out: Query)
+    ensures out == if count != 1 { Query::Invalid }
+        else if command@ == "document-paths-v1"@ { Query::Documents }
+        else if command@ == "classify-v1"@ { Query::Classify }
+        else { Query::Invalid },
+{
+    if count != 1 { Query::Invalid }
+    else if command == "document-paths-v1" { Query::Documents }
+    else if command == "classify-v1" { Query::Classify }
+    else { Query::Invalid }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 mod classification;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::io::Write;
 
+#[cfg(not(verus_keep_ghost))]
 fn run() -> Result<Value, String> {
     let wire: Value = serde_json::from_reader(std::io::stdin().lock()).unwrap();
     let delta = wire["delta"].as_array().unwrap();
     let paths: Vec<_> = delta.iter().map(|d| d["path"].as_str().unwrap()).collect();
     assert!(paths.contains(&"src.bin"));
     let plan = std::path::Path::new(".git/mixed-plan");
-    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [cmd] if cmd == "document-paths-v1" => {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match query(
+        args.len(),
+        args.first().map(String::as_str).unwrap_or_default(),
+    ) {
+        Query::Documents => {
             assert!(wire["base"].is_array() && wire["candidate"].is_array());
             if plan.exists() {
                 std::fs::write(".git/mixed-input", serde_json::to_vec(&wire).unwrap()).unwrap();
@@ -22,7 +49,7 @@ fn run() -> Result<Value, String> {
             }
             Ok(json!({"base":[],"candidate":[]}))
         }
-        [cmd] if cmd == "classify-v1" => {
+        Query::Classify => {
             assert_eq!(wire["base"]["surfaces"]["src.bin"], "product");
             assert!(wire["candidate"]["workflow"].is_string());
             if plan.exists() {
@@ -43,9 +70,10 @@ fn run() -> Result<Value, String> {
             .unwrap();
             classification::reply(&paths)
         }
-        _ => panic!("unexpected mixed command"),
+        Query::Invalid => panic!("unexpected mixed command"),
     }
 }
+#[cfg(not(verus_keep_ghost))]
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(v) => {
