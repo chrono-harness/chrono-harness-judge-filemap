@@ -92,6 +92,17 @@ fn impact_reply() {
     match mode.as_str() {
         "" => {}
         "trace" => reply["git_facts"] = trace,
+        "migration" => {
+            let expected: Value =
+                serde_json::from_slice(&std::fs::read("expected-migration").unwrap()).unwrap();
+            assert_eq!(op["mode"], "collection");
+            reply["git_facts"] = trace;
+            if op["migration"] == expected {
+                reply["environments"] = json!([{"PATH":"historical"}, {}]);
+            } else {
+                reply["error"] = json!("missing original migration inputs for the selected units");
+            }
+        }
         "trace-error" => {
             reply["git_facts"] = trace;
             reply["error"] = json!("E_SEMANTIC_SOURCE: with evidence");
