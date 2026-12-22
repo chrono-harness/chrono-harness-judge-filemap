@@ -127,7 +127,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5feb55440f26069afcc007dea29ea7d27ab927b3261e3db5c3d97ef3a8b99403 Read workflow declarations for schema_paths, migration_applies, stability_changed and stability_paths. Encode the triggers and rows selected by include_paths and integration_pair.
+// verus-boundary 67774036ec897dac5a83d6f47474349648282027414144bc0c96fc9170babb74 Read schema and stability declarations. Encode migration_rows in original order and the triggers selected by include_paths and integration_pair.
 pub fn select(
     a: &Endpoint,
     b: &Endpoint,
@@ -157,28 +157,28 @@ pub fn select(
         }
         schema_transitions.push(json!({"registry":role,"before":{"path":old_path,"version":old_version},"after":{"path":new_path,"version":new_version}}));
         for (endpoint, r) in [("base", a), ("candidate", b)] {
-            for (i, m) in r.workflow()["migrations"]
-                .as_array()
-                .unwrap()
+            let migrations = r.workflow()["migrations"].as_array().unwrap();
+            let rows: Vec<_> = migrations
                 .iter()
                 .enumerate()
-            {
-                if workflow_paths::migration_applies(
-                    *old_version,
-                    *new_version,
-                    m["from_version"].as_u64(),
-                    m["to_version"].as_u64(),
-                    m.get("test").is_some(),
-                ) {
-                    requirements.push(requirement(
-                        endpoint,
-                        r.config()["registries"]["workflow"].as_str().unwrap(),
-                        &format!("/migrations/{i}/test"),
-                        "schema-migration",
-                        &paths,
-                        &json!([m["test"]]),
-                    ));
-                }
+                .map(|(i, m)| {
+                    (
+                        i,
+                        m["from_version"].as_u64(),
+                        m["to_version"].as_u64(),
+                        m.get("test").is_some(),
+                    )
+                })
+                .collect();
+            for i in workflow_paths::migration_rows(*old_version, *new_version, &rows) {
+                requirements.push(requirement(
+                    endpoint,
+                    r.config()["registries"]["workflow"].as_str().unwrap(),
+                    &format!("/migrations/{i}/test"),
+                    "schema-migration",
+                    &paths,
+                    &json!([migrations[i]["test"]]),
+                ));
             }
         }
     }

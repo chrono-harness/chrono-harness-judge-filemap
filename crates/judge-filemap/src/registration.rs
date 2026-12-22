@@ -17,6 +17,23 @@ pub fn use_inherited(scheduling: bool, bound: bool) -> (use_env: bool)
     ensures use_env == (scheduling && bound),
 { scheduling && bound }
 
+/// Incomplete top-level bindings cannot establish that the view is already shared.
+fn forward_if_needed<J, P, R, F: FnOnce(J, P, R) -> bool>(
+    judge: Option<J>, prior: Option<P>, rows: Option<R>, decide: F,
+) -> (forward: bool)
+    requires judge is Some && prior is Some && rows is Some
+        ==> decide.requires((judge.unwrap(), prior.unwrap(), rows.unwrap())),
+    ensures match (judge, prior, rows) {
+        (Some(j), Some(p), Some(r)) => decide.ensures((j,p,r), forward),
+        _ => forward,
+    },
+{
+    match (judge, prior, rows) {
+        (Some(j), Some(p), Some(r)) => decide(j,p,r),
+        _ => true,
+    }
+}
+
 pub struct Consumer {
     pub producer: bool,
     pub complete: bool,
@@ -327,7 +344,7 @@ pub fn decode_view(bytes: Vec<u8>, limit: u32) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ec9c2bca977308ff715b87007dd4c08bb559eda8f4ba7d080b149fa5e27def54 Read Git snapshots through read_pair and pass Registration JSON fields to receive_views.
+// verus-boundary 4bc10471e8515bcd5c38b4658959a4081510a5965b1577274b037b117cbfa544 Read Git snapshots and the environment before program lookup via read_pair. Pass Registration JSON fields to receive_views.
 pub(crate) fn read(
     root: &Path,
     reader: &mut Reader,
@@ -346,7 +363,7 @@ pub(crate) fn read(
     let query =
         serde_json::to_vec(&serde_json::json!({"operation":operation,"originals":originals}))
             .map_err(|e| e.to_string())?;
-    let (position, mut env) = {
+    let (position, environment) = {
         let facts = reader.observation()?;
         let position = facts["processes"].as_array().map_or(0, Vec::len);
         let inherited =
@@ -356,10 +373,12 @@ pub(crate) fn read(
             .or_else(|| std::env::var("PATH").ok());
         (
             position,
-            registration_environment::child_environment(path, inherited)?,
+            registration_environment::child_environment(path, inherited),
         )
     };
-    let program = Program::resolve(root, "chrono-judge-registration", search_path)?;
+    let (mut env, program) = crate::classification::policy::read_pair(environment, || {
+        Program::resolve(root, "chrono-judge-registration", search_path)
+    })?;
     env.insert("CHRONO_IMPACT_VIEWS_GZIP".into(), "1".into());
     let output = program.run(root, "impact-views-v1", &env, &limits, &query)?;
     let output = decode_view(output, 256 * 1024 * 1024)?;
@@ -448,36 +467,38 @@ pub(crate) fn with_registration_facts(
 /// A successor can read an earlier identical view only across its own direct
 /// dependency. Incomplete bindings retain the producing judge's original view.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6e8b530b1997230b3e07241929d401579d8e080b40aaee3aff69bb1e506981d4 Observe JSON field values and set membership for source_id, consumer and must_forward.
+// verus-boundary 8d2ec37ae5039ccdc552cc3bb95d95495f8d758007a6fb2db236ff17a5cac194 Project JSON bindings and prior set membership for forward_if_needed, source_id, consumer and must_forward.
 pub fn forward_view(judge: Option<&str>, prior: &Value, judges: &Value, view: &Value) -> bool {
-    let (Some(judge), Some(prior), Some(rows)) =
-        (judge, prior.as_array(), judges["judges"].as_array())
-    else {
-        return true;
-    };
-    let sources: BTreeSet<_> = prior
-        .iter()
-        .filter_map(|row| {
-            source_id(
-                row["judge_id"].as_str(),
-                row["outputs"].get("registration_view") == Some(view),
-            )
-        })
-        .collect();
-    let mut parents = Vec::new();
-    let consumers: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let after = row["after"].as_array().map(|list| {
-                parents.clear();
-                parents.extend(list.iter().map(|value| {
-                    let id = value.as_str();
-                    (id, id.is_some_and(|name| sources.contains(name)))
-                }));
-                parents.as_slice()
-            });
-            consumer(judge, row["id"].as_str(), after)
-        })
-        .collect();
-    must_forward(!sources.is_empty(), &consumers)
+    forward_if_needed(
+        judge,
+        prior.as_array(),
+        judges["judges"].as_array(),
+        |judge, prior, rows| {
+            let sources: BTreeSet<_> = prior
+                .iter()
+                .filter_map(|row| {
+                    source_id(
+                        row["judge_id"].as_str(),
+                        row["outputs"].get("registration_view") == Some(view),
+                    )
+                })
+                .collect();
+            let mut parents = Vec::new();
+            let consumers: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let after = row["after"].as_array().map(|list| {
+                        parents.clear();
+                        parents.extend(list.iter().map(|value| {
+                            let id = value.as_str();
+                            (id, id.is_some_and(|name| sources.contains(name)))
+                        }));
+                        parents.as_slice()
+                    });
+                    consumer(judge, row["id"].as_str(), after)
+                })
+                .collect();
+            must_forward(!sources.is_empty(), &consumers)
+        },
+    )
 }

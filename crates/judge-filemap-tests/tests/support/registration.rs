@@ -92,6 +92,11 @@ fn impact_reply() {
     match mode.as_str() {
         "" => {}
         "trace" => reply["git_facts"] = trace,
+        "trace-unbound" => reply["git_facts"] = Value::Null,
+        "trace-absent" => reply["git_facts"] = json!({"binding":"same"}),
+        "bound-path" => {
+            reply["git_facts"] = json!({"environment":{"inherited":{"PATH":"observed","KEEP":"yes","DROP":null}},"processes":[]});
+        }
         "migration" => {
             let expected: Value =
                 serde_json::from_slice(&std::fs::read("expected-migration").unwrap()).unwrap();

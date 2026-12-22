@@ -858,24 +858,24 @@ pub fn native_impact(root: &std::path::Path, input: impl std::io::Read) -> Resul
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2834fb6990f07e9c7388ad204b2afec9aa1841670c7c2f8d238286738559cfbd Adapt Mixed and environment observations to after_check and project_impact with the native scoped inventory.
+// verus-boundary 37deaaa224673a1fff1e5c015f187c39f323a711970fb0f958af4a48000a5914 Pass Mixed and environment reads to read_pair, then project_impact over the native scoped inventory.
 fn produce_for_request(
     req: &Request,
     views: &Views,
     reader: &mut runtime::Reader,
 ) -> Result<(Impact, Vec<Finding>), String> {
     let path = req.observations["environment"]["effective"]["PATH"].as_str();
-    let changes = classification::for_endpoints(
-        &req.candidate.root,
-        [&views.base, &views.candidate],
-        &req.delta,
-        reader,
-        path,
+    let (changes, ()) = classification::policy::read_pair(
+        classification::for_endpoints(
+            &req.candidate.root,
+            [&views.base, &views.candidate],
+            &req.delta,
+            reader,
+            path,
+        ),
+        || environment_result(views.environment_error.as_ref()),
     )?;
-    let (impact, findings) =
-        after_check(environment_result(views.environment_error.as_ref()), || {
-            Ok(produce(views, &req.delta, changes))
-        })?;
+    let (impact, findings) = produce(views, &req.delta, changes);
     let impact = project_impact(req.scope.is_some(), impact, |mut impact| {
         scope_impact(&mut impact)?;
         Ok(impact)

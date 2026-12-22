@@ -403,6 +403,83 @@ fn shared_operation_changes_follow_only_declared_units_at_both_endpoints() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn inventory_preserves_command_order_and_direct_owners_across_five_documents() {
+    use serde_json::json;
+    let mut views = support::views("assigned_units", "assigned_units");
+    for endpoint in [&mut views.base, &mut views.candidate] {
+        endpoint.config["tools"][0]["version_argv"] = json!(["z", "a"]);
+        endpoint.projects["projects"][0]["actions"]["execute"]["argv"] = json!(["z", "a"]);
+        endpoint.judges["judges"][0]["argv"] = json!(["z", "a"]);
+        endpoint.workflow["integration"]["bind"] = json!(["z", "a"]);
+        endpoint.filemap["execution_plans"]["test:t"]["operations"] =
+            json!(["prepare.p", "execute.t"]);
+    }
+    views.environments = Some([
+        std::collections::BTreeMap::from([("PATH".into(), "bin".into())]),
+        std::collections::BTreeMap::new(),
+    ]);
+    views.candidate.filemap["execution_plans"]["test:t"]["operations"] = json!([]);
+    views.candidate.workflow["integration"]["bind"] = json!(["a", "z"]);
+    let (impact, findings) =
+        chrono_judge_filemap::produce(&views, &[], support_classification::reply(&[]));
+    assert!(findings.is_empty(), "{findings:?}");
+    let row = |id: &str| impact.records[id].candidate.as_ref().unwrap();
+    for (id, file, pointer) in [
+        ("/records/config/tools/sh", "config.json", "/version_argv"),
+        (
+            "/records/projects/projects/p",
+            "projects.json",
+            "/actions/execute/argv",
+        ),
+        (
+            "/records/judges/judges/registration",
+            "judges.json",
+            "/argv",
+        ),
+    ] {
+        assert_eq!(row(id).path, format!(".chrono-harness/{file}"));
+        assert_eq!(row(id).value.pointer(pointer).unwrap(), &json!(["z", "a"]));
+    }
+    let workflow = "/records/workflow/fields/integration";
+    assert_eq!(row(workflow).path, ".chrono-harness/workflow.json");
+    assert_eq!(row(workflow).value["bind"], json!(["a", "z"]));
+    assert!(
+        !impact
+            .changes
+            .iter()
+            .any(|change| change.record == workflow)
+    );
+    let env = "/records/config/environment/PATH";
+    assert_eq!(
+        impact.records[env].base.as_ref().unwrap().value["effective"],
+        "bin"
+    );
+    assert_eq!(
+        row(env).value,
+        json!({"inherit":true,"value":null,"effective":null})
+    );
+    let plan = "/records/filemap/execution_plans/test:t";
+    assert_eq!(row(plan).path, ".chrono-harness/FILEMAP.json");
+    assert_eq!(
+        impact.records[plan].base.as_ref().unwrap().value["operations"],
+        json!(["prepare.p", "execute.t"])
+    );
+    assert_eq!(row(plan).value["operations"], json!([]));
+    for id in [plan, "/records/config/unit_tests/one/test:t"] {
+        let owners = |record: &chrono_judge_filemap::Record| {
+            record.targets.iter().cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(
+            owners(impact.records[id].base.as_ref().unwrap()),
+            ["project:p", "project:t"]
+        );
+        assert_eq!(owners(row(id)), ["project:t"]);
+    }
+    assert_eq!(impact.tests, ["test:t"]);
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn file_rows_retain_physical_origins_and_only_moves_between_files_trigger_tests() {
     let run = |base, candidate| {
         chrono_judge_filemap::produce(
@@ -1347,6 +1424,24 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
     fs::write(&plan, b"{").unwrap();
     assert!(native(&request, &projection).unwrap_err().contains("EOF"));
     assert!(!capture.exists());
+    // Failure to read the plan is fatal. A classifier error is a finding
+    // only once we have a usable environment for producing the impact.
+    fs::write(&reader, "").unwrap();
+    fs::write(&reply, "environment-error").unwrap();
+    assert_error(&evaluate(&request), "E_INPUT", "EOF");
+    assert!(collect(&request).unwrap_err().contains("EOF"));
+    assert!(!capture.exists());
+    fs::write(&plan, bytes(json!({"base":[],"candidate":[]}))).unwrap();
+    let bad_reply = root.join(".git/mixed-reply");
+    fs::write(&bad_reply, b"{").unwrap();
+    assert_error(&evaluate(&request), "E_INPUT", "environment unavailable");
+    assert!(capture.exists());
+    assert_eq!(collect(&request).unwrap_err(), "environment unavailable");
+    fs::write(&reply, "").unwrap();
+    let classified = evaluate(&request);
+    assert_eq!(classified["findings"][0]["code"], "E_WORKFLOW_INPUT");
+    assert_eq!(classified["outputs"]["impact"]["tests"], json!(["test:t"]));
+    fs::remove_file(&bad_reply).unwrap();
     fs::remove_file(plan).unwrap();
     fs::write(&log, "").unwrap();
     fs::write(&reader, "record").unwrap();
@@ -1379,6 +1474,48 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
             json!({"op":"delta"}),
             json!({"op":"registry-snapshot","endpoint":"base"})
         ]
+    );
+
+    // Keep the runner available while making Registration undiscoverable.
+    let isolated = root.join(".git/runner-only");
+    fs::create_dir(&isolated).unwrap();
+    let runner = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"));
+    std::os::unix::fs::symlink(runner, isolated.join("chrono-harness")).unwrap();
+    fs::write(&reader, "bound-invalid").unwrap();
+    for (scheduling, expected) in [
+        (true, "invalid type: boolean"),
+        (false, "executable not found: chrono-judge-registration"),
+    ] {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(runner.with_file_name("chrono-judge-filemap"))
+            .arg("endpoint-tests")
+            .env("PATH", &isolated)
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(
+            child.stdin.take().unwrap(),
+            &json!({"config":CONFIG,"base":base,"candidate":candidate,"scheduling":scheduling}),
+        )
+        .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{out:?}"
+        );
+    }
+    fs::write(&reader, "bound-path").unwrap();
+    fs::write(&reply, "bound-path").unwrap();
+    let bound = schedule(true).unwrap();
+    assert_eq!(bound["tests"], plain["tests"]);
+    assert_eq!(
+        bound["git_facts"]["environment"]["inherited"]["PATH"],
+        "observed"
     );
 
     fs::write(&reader, "trace").unwrap();
@@ -1449,6 +1586,15 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
     assert_eq!(reused["status"], "pass", "{reused}");
     assert_eq!(reused["outputs"]["impact"], evaluated["outputs"]["impact"]);
     assert!(reused["outputs"].get("registration_view").is_none());
+    for (field, value) in [
+        ("judge_id", Value::Null),
+        ("judge_id", json!("unknown")),
+        ("prior_results", json!(false)),
+    ] {
+        let mut incomplete = shared.clone();
+        incomplete[field] = value;
+        assert_eq!(evaluate(&incomplete), with_view);
+    }
     shared["prior_results"][0]["outputs"]["registration_view"] = json!({});
     assert_eq!(evaluate(&shared), with_view);
 
@@ -1480,15 +1626,31 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
         assert_eq!(&out["outputs"]["git_facts"], facts, "{out}");
         assert!(out["outputs"].get("registration_view").is_none());
     }
-    for (fault, reason) in [
-        ("trace-mismatch", "registration and FILEMAP bindings differ"),
-        ("trace-malformed", "invalid registration processes"),
+    for (local, fault, reason) in [
+        ("trace-unbound", "trace", "unbound local reader"),
+        ("trace", "trace-unbound", "unbound registration reader"),
+        ("trace-absent", "trace-absent", "missing local processes"),
+        ("trace", "trace-absent", "missing registration processes"),
+        (
+            "trace",
+            "trace-mismatch",
+            "registration and FILEMAP bindings differ",
+        ),
+        (
+            "trace-invalid",
+            "trace-malformed",
+            "invalid local processes",
+        ),
+        ("trace", "trace-malformed", "invalid registration processes"),
+        ("trace-short", "trace", "missing reader prefix"),
     ] {
+        fs::write(&reader, local).unwrap();
         fs::write(&reply, fault).unwrap();
         let out = evaluate(&request);
         assert_error(&out, "E_INPUT", &format!("E_GIT_FACTS: {reason}"));
         assert_eq!(out["outputs"], json!({}));
     }
+    fs::write(&reader, "trace").unwrap();
     fs::write(&reply, "missing-facts").unwrap();
     let cli = query_cli();
     assert_eq!(cli.status.code(), Some(2));
@@ -1566,6 +1728,80 @@ fn version_reports_stdout_write_failure() {
     let stderr = std::str::from_utf8(&output.stderr).unwrap();
     assert!(stderr.contains("Broken pipe"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn cli_preserves_judge_arguments_and_streams_but_rejects_query_extras() {
+    use std::{
+        ffi::OsStr,
+        io::Write,
+        os::unix::ffi::OsStrExt,
+        process::{Command, Stdio},
+    };
+    let fixture = CostQuery::new();
+    let root = fixture.root.path();
+    let runner = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"));
+    let exe = runner
+        .with_file_name("chrono-judge-filemap")
+        .canonicalize()
+        .unwrap();
+    let manifest: toml::Value =
+        toml::from_str(include_str!("../../judge-filemap/Cargo.toml")).unwrap();
+    let command = || {
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(root)
+            .env("PATH", root.join("bin"))
+            .env(
+                "EXPECTED_VERSION",
+                manifest["package"]["version"].as_str().unwrap(),
+            )
+            .env("EXPECTED_FILEMAP", &exe);
+        cmd
+    };
+    for args in [
+        vec![],
+        vec![OsStr::new("--version"), OsStr::new("extra")],
+        vec![OsStr::new("unknown")],
+        vec![OsStr::from_bytes(b"\xff")],
+    ] {
+        let mut child = command()
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"payload\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(9), "{out:?}");
+        assert_eq!(out.stderr, b"judge rejected\n");
+        let mut expected = Vec::new();
+        for arg in args {
+            expected.extend_from_slice(arg.as_bytes());
+            expected.push(0);
+        }
+        expected.extend_from_slice(b"payload\n");
+        assert_eq!(out.stdout, expected);
+    }
+    for op in ["impact-summary", "endpoint-tests", "cost-inputs-v1"] {
+        let out = command().args([op, "extra"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let kind = if op == "impact-summary" {
+            "FILEMAP impact"
+        } else {
+            "query"
+        };
+        assert_eq!(
+            out.stderr,
+            format!("E_USAGE: {op} reads one {kind} from stdin\n").as_bytes()
+        );
+    }
+    let out = command().env("PATH", root).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.starts_with(b"chrono-harness: "), "{out:?}");
 }
 
 #[cfg(all(test, not(verus_keep_ghost)))]
@@ -1724,6 +1960,23 @@ fn cost_delegation_uses_first_file_and_checks_the_original_command_frame() {
     let run = |req: &serde_json::Value| fixture.query("cost-inputs-v1", req, &protocol, "error");
     let path = "/observations/environment/effective/PATH";
     *request.pointer_mut(path).unwrap() = json!("missing");
+    let mut malformed = request.clone();
+    malformed["observations"]["environment"]["effective"]["BAD"] = json!(false);
+    assert_eq!(
+        run(&malformed)["result"]["Err"],
+        "executable not found: chrono-judge-registration"
+    );
+    *malformed.pointer_mut(path).unwrap() = json!("bin");
+    let failure = run(&malformed);
+    assert!(
+        failure["result"]["Err"]
+            .as_str()
+            .unwrap()
+            .contains("invalid type: boolean"),
+        "{failure}"
+    );
+    assert_eq!(failure["outputs"], json!({}));
+    assert!(!root.join("selected-program").exists());
     assert_eq!(
         run(&request)["result"]["Err"],
         "executable not found: chrono-judge-registration"
@@ -2034,6 +2287,54 @@ fn relocated_stability_combines_both_registries_and_only_enabled_rule_paths() {
                 assert_eq!(integration["trigger_paths"], paths);
             }
         }
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn simultaneous_schema_changes_keep_role_endpoint_and_migration_pointer_order() {
+    use serde_json::json;
+    let mut views = support::views("standard", "standard");
+    for role in ["projects", "config"] {
+        views.candidate.original_schemas.get_mut(role).unwrap().1 = 2;
+    }
+    let first = json!({"id":"first","from_version":1,"to_version":2,"test":"t"});
+    let other = json!({"id":"other","from_version":1,"to_version":3,"test":"t"});
+    let last = json!({"id":"last","from_version":1,"to_version":2,"test":"t"});
+    let omitted = json!({"id":"absent","from_version":1,"to_version":2});
+    views.base.workflow["migrations"] = json!([first, other, last, omitted]);
+    views.candidate.workflow["migrations"] = json!([other, last, omitted, first]);
+    let (impact, findings) =
+        chrono_judge_filemap::produce(&views, &[], support_classification::reply(&[]));
+    assert!(findings.is_empty(), "{findings:?}");
+    let selection = &impact.workflow;
+    let config = ".chrono-harness/config.json";
+    let projects = ".chrono-harness/projects.json";
+    assert_eq!(
+        selection["schema_transitions"],
+        json!([
+            {"registry":"config","before":{"path":config,"version":1},"after":{"path":config,"version":2}},
+            {"registry":"projects","before":{"path":projects,"version":1},"after":{"path":projects,"version":2}}
+        ])
+    );
+    let rows = selection["requirements"].as_array().unwrap();
+    assert_eq!(rows.len(), 10);
+    for (group, path) in [config, projects].into_iter().enumerate() {
+        for (slot, (side, index)) in [("base", 0), ("base", 2), ("candidate", 1), ("candidate", 3)]
+            .into_iter()
+            .enumerate()
+        {
+            let row = &rows[group * 4 + slot];
+            assert_eq!(row["endpoint"], side);
+            assert_eq!(row["pointer"], format!("/migrations/{index}/test"));
+            assert_eq!(row["trigger_paths"], json!([path]));
+            assert_eq!(row["tests"], json!(["test:t"]));
+        }
+    }
+    for (row, endpoint) in rows[8..].iter().zip(["base", "candidate"]) {
+        assert_eq!(row["reason"], "integration");
+        assert_eq!(row["endpoint"], endpoint);
+        assert_eq!(row["trigger_paths"], json!([config, projects]));
     }
 }
 
@@ -2432,7 +2733,7 @@ fn classification_preserves_requested_surfaces_and_the_first_error() {
 
     let first = read_pair(Err::<u8, u8>(1), || requires false, {
         expect(false);
-        Err(2)
+        Err::<u16, u8>(2)
     });
     expect(matches!(first, Err(1)));
     let second = read_pair(Ok(7u8), || -> (r: Result<u8, u8>) ensures r == Err(2), { Err(2) });
@@ -5554,6 +5855,9 @@ fn registration_view_is_forwarded_only_when_a_successor_needs_this_copy() {
     };
     let shared = bindings(json!(["registration", "filemap"]));
     assert!(!forward_view(Some("filemap"), &prior, &shared, &view));
+    for incomplete in [json!({}), json!({"judges":false})] {
+        assert!(forward_view(Some("filemap"), &prior, &incomplete, &view));
+    }
     assert!(forward_view(
         Some("filemap"),
         &prior,

@@ -137,19 +137,21 @@ mod native {
         let result = prepare_request(&req, &envelope["protocol"], &mut outputs);
         Ok(json!({"request_id":req.request_id,"outputs":outputs,"result":result}))
     }
-    // verus-boundary e7b20d065f60eeb65d1dc6e4c692c553e54ac7fe9ed2dd9e01fff4e67e74bcfe Run Registration and adapt JSON reads and writes to cost_reply, finish_reply and bind_impact.
+    // verus-boundary a6ab95beeac6825acb0e18a9e4b4c16fb027c07debdce1a05cc4f5b0ccf3b461 Resolve the program before decoding the JSON environment via read_pair. Adapt the command and cost_reply, finish_reply and bind_impact results.
     fn prepare_request(
         req: &Request,
         protocol: &Value,
         outputs: &mut Value,
     ) -> Result<Value, String> {
-        let program = Program::resolve(
-            &req.candidate.root,
-            "chrono-judge-registration",
-            req.observations["environment"]["effective"]["PATH"].as_str(),
+        let effective = &req.observations["environment"]["effective"];
+        let (program, env) = crate::classification::policy::read_pair(
+            Program::resolve(
+                &req.candidate.root,
+                "chrono-judge-registration",
+                effective["PATH"].as_str(),
+            ),
+            || serde_json::from_value(effective.clone()).map_err(|e| e.to_string()),
         )?;
-        let env = serde_json::from_value(req.observations["environment"]["effective"].clone())
-            .map_err(|e| e.to_string())?;
         let original = serde_json::to_vec(&req.raw).map_err(|e| e.to_string())?;
         let bytes = program.run(
             &req.candidate.root,
