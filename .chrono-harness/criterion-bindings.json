@@ -104,5 +104,11 @@
   {"requirement":"judge-filemap/typed-graph-traversal","criterion":"99240caafd7fb58c4241f2e3acd3d04508602753","kind":"proof","path":"crates/judge-filemap/src/verified_graph.rs","owner":"judge-filemap"},
   {"requirement":"judge-filemap/typed-graph-traversal","criterion":"99240caafd7fb58c4241f2e3acd3d04508602753","kind":"test","path":"crates/judge-filemap-tests/tests/verified_graph.rs","owner":"judge-filemap-tests"},
   {"requirement":"judge-filemap/typed-graph-traversal","criterion":"99240caafd7fb58c4241f2e3acd3d04508602753","kind":"test","path":"crates/judge-filemap-tests/tests/impact.rs","owner":"judge-filemap-tests"},
-  {"requirement":"judge-filemap/typed-graph-traversal","criterion":"99240caafd7fb58c4241f2e3acd3d04508602753","kind":"rule","rule":"registry.explicit","repository":"chrono-harness/chrono-harness-instructions","sha256":"6303b139499ed38c05faf92e6fc0d639508e92f536be70dd6f087c1ec6a22bff"}
+  {"requirement":"judge-filemap/typed-graph-traversal","criterion":"99240caafd7fb58c4241f2e3acd3d04508602753","kind":"rule","rule":"registry.explicit","repository":"chrono-harness/chrono-harness-instructions","sha256":"6303b139499ed38c05faf92e6fc0d639508e92f536be70dd6f087c1ec6a22bff"},
+  {"requirement":"judge-filemap/impact-result-witnesses","criterion":"5204f9797fc4c394f3ffa0e3cea25520acd965e6","kind":"source","path":"crates/judge-filemap/src/registration.rs","owner":"judge-filemap"},
+  {"requirement":"judge-filemap/impact-result-witnesses","criterion":"5204f9797fc4c394f3ffa0e3cea25520acd965e6","kind":"source","path":"crates/judge-filemap/src/runtime.rs","owner":"judge-filemap"},
+  {"requirement":"judge-filemap/impact-result-witnesses","criterion":"5204f9797fc4c394f3ffa0e3cea25520acd965e6","kind":"source","path":"crates/judge-filemap/src/main.rs","owner":"judge-filemap"},
+  {"requirement":"judge-filemap/impact-result-witnesses","criterion":"5204f9797fc4c394f3ffa0e3cea25520acd965e6","kind":"test","path":"crates/judge-filemap-tests/tests/verified_graph.rs","owner":"judge-filemap-tests"},
+  {"requirement":"judge-filemap/impact-result-witnesses","criterion":"5204f9797fc4c394f3ffa0e3cea25520acd965e6","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"judge-filemap/impact-result-witnesses","criterion":"5204f9797fc4c394f3ffa0e3cea25520acd965e6","kind":"rule","rule":"delta.selection","repository":"chrono-harness/chrono-harness-instructions","sha256":"3f854b02922cd2dbedd9bfc577dc5f526c161836032282031cdc178b4372a78c"}
 ]
