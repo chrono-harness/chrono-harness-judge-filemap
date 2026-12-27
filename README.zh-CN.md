@@ -50,7 +50,9 @@ FILEMAP 的端点查询、调度和收集从 PATH 调用固定发行的 `chrono-
 
 `chrono-judge-filemap cost-inputs-v1` 为成本判官准备数据。它接收已封存的判官请求，从 registration 的 `filemap-views` 读取两端按原顺序保存的文件和节点，核对前置 FILEMAP 结果和完整 DELTA。它至少需要一份匹配的前置影响，其他返回影响的前置项也要逐一相同；任一层的重复登记回复字段都会导致错误。JSON 字段读取和完整值相等由 serde 适配器提供，两份 Verus 根验证其上的前置结果选择。成功后返回受影响节点、测试、绑定与原始 Git 观察。
 
-本仓的产品和测试通过 crates.io 依赖独立构建。原生判官和 `cost-inputs-v1` 从宿主 PATH 选择已安装的 runner，使用其封存请求、限额和原生响应入口。固定提交的 Git 读取在一次 `git-facts-v1` 会话内完成，registration 和 mixed 通过 `run-command-v1` 在宿主指定的时间、输出上限和可执行文件摘要下运行。调用结束时关闭读取会话并收取实际退出状态。独立使用 `impact-summary`、`closure-v1` 和 `--version` 只需 FILEMAP 自身。
+单次查询的调用方可用锁定版本的 `chrono-bulk` 设置 `CHRONO_BULK_V1`。请求和响应分别判断。小于 64 MiB 且不超过管道预算时直接传原文，其他情况向专用文件写入原文，用管道传 80 字节回执。接收端先核对操作、目录、文件、字节数和 SHA-256，再解码。进程失败、回执不符或预算不足时终止调用。嵌套的 Registration 和 Mixed 查询各自建立独立传输。传输总上限为每方向 256 MiB，`filemap-views` 的封存输入仍限 64 MiB，视图解码上限也不变。`cost-inputs-v1` 对外使用 Runner 的 `prepare-command-v1` 绑定。无协商信息时保留命令行原有输入输出。
+
+本仓的产品和测试通过锁文件内的 crates.io 依赖和固定 Git 提交的 chrono-bulk 独立构建。原生判官和 `cost-inputs-v1` 从宿主 PATH 选择已安装的 runner，使用其封存请求、限额和原生响应入口。固定提交的 Git 读取在一次 `git-facts-v1` 会话内完成，registration 和 mixed 通过 `run-command-v1` 在宿主指定的时间、输出上限和可执行文件摘要下运行。调用结束时关闭读取会话并收取实际退出状态。独立使用 `impact-summary`、`closure-v1` 和 `--version` 只需 FILEMAP 自身。
 
 `closure-v1` 和 impact 共用有限拓扑上的所有起点遍历。每个到达节点和原有类型边的原因集合恰好是能够到达它的输入起点 ID 集合。相同 ID 去重，互不相连的起点只作用于各自可达的部分。完整循环的验证绑定实际 FIFO 下标、原邻接行和公共报告使用的稀疏表。每个通过起点校验的 ID 在最终公开的 `closure.predecessors` 字典中都有条目，条目恰好保留对应 FIFO 的根和全部前驱边。重复同 ID、同根的记录保留同一棵树。Verus 验证实际字典的每次写入及最终返回值，标准库和 serde_json 负责将该值编码为 JSON。
 

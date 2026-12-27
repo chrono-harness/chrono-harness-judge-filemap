@@ -60,7 +60,7 @@ pub fn operation(first: Option<&str>, argc: usize) -> (op: Operation)
 use std::io::Write;
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f6581ed2e1cbb50cc66b7339639da11188bdb0ccc2c2902824269a73fcbbfee2 Read OS arguments and route operation and query_usage through native exec or write_query and finish.
+// verus-boundary d56a5128e0462c28618d66c5d395f4276e1b7f56a7d0725e3575cf76610fe200 Read OS arguments and bind operation and query_usage to native exec or the selected byte stream. Route both transports through write_query and finish.
 fn main() -> std::process::ExitCode {
     use std::os::unix::process::CommandExt;
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -87,8 +87,7 @@ fn main() -> std::process::ExitCode {
             }
             return 2.into();
         }
-        let input = std::io::stdin().lock();
-        let value = match op {
+        let run = |input: &mut dyn std::io::Read| match op {
             Operation::CostData => chrono_judge_filemap::cost_inputs::prepare(input),
             Operation::Evaluate => chrono_judge_filemap::decision(input),
             Operation::Summary => {
@@ -106,11 +105,28 @@ fn main() -> std::process::ExitCode {
                 .and_then(|root| chrono_judge_filemap::endpoint_tests(&root, input)),
             Operation::Judge | Operation::Prepare | Operation::Version => unreachable!(),
         };
-        let mut output = std::io::stdout().lock();
-        let result = write_query(value, |value| {
-            serde_json::to_writer(&mut output, &value).map_err(|e| e.to_string())?;
-            output.flush().map_err(|e| e.to_string())
-        });
+        let result =
+            chrono_bulk::Receiver::from_env(name.unwrap(), 256 * 1024 * 1024, 256 * 1024 * 1024)
+                .and_then(|receiver| {
+                    let mut input = std::io::stdin().lock();
+                    let value = if let Some(link) = &receiver {
+                        let bytes = link.read(input)?;
+                        run(&mut bytes.as_slice())
+                    } else {
+                        run(&mut input)
+                    };
+                    write_query(value, |value| {
+                        let mut output = std::io::stdout().lock();
+                        if let Some(link) = receiver {
+                            let bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+                            link.write(output, &bytes)
+                        } else {
+                            serde_json::to_writer(&mut output, &value)
+                                .map_err(|e| e.to_string())?;
+                            output.flush().map_err(|e| e.to_string())
+                        }
+                    })
+                });
         return finish(result, |error| eprintln!("{error}")).into();
     }
     let current = match std::env::current_exe() {

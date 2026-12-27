@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{
     collections::BTreeMap,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     process::{Command, Stdio},
 };
 
@@ -79,6 +79,11 @@ fn operation(header: &Value, q: &Value) -> Result<Value, String> {
                 let path = ep["original_schemas"][role][0].as_str().unwrap();
                 let text = String::from_utf8(git(&["show", &format!("{oid}:{path}")])?).unwrap();
                 values.insert(path, serde_json::from_str::<Value>(&text).unwrap());
+                let mut text = text;
+                if role == "filemap" && std::fs::exists(".git/large-originals").unwrap() {
+                    // The source bytes change, but the decoded endpoint is identical.
+                    text.extend(std::iter::repeat_n(' ', 32 * 1024 * 1024));
+                }
                 originals.insert(path, text);
             }
             Ok(
@@ -136,6 +141,7 @@ fn main() {
         let error = Command::new(&args[0]).arg(&args[1]).exec();
         panic!("cost query failed: {error}");
     }
+    assert!(std::env::var_os(chrono_bulk::ENV).is_none());
     let mut input = io::stdin().lock();
     let mut first = String::new();
     input.read_line(&mut first).unwrap();
@@ -231,6 +237,20 @@ fn main() {
         "run-command-v1" => {
             let path = std::path::Path::new(header["program"].as_str().unwrap());
             let name = path.file_name().unwrap().to_str().unwrap();
+            let operation = header["args"][0].as_str().unwrap();
+            let mut business = header["env"].clone();
+            let raw = business
+                .as_object_mut()
+                .unwrap()
+                .remove(chrono_bulk::ENV)
+                .unwrap();
+            let receiver = chrono_bulk::Receiver::parse(
+                operation,
+                raw.as_str().unwrap(),
+                268_435_456,
+                268_435_456,
+            )
+            .unwrap();
             if header["args"][0] == "impact-views-v1"
                 && std::fs::read_to_string(".git/reader-faults")
                     .as_deref()
@@ -238,7 +258,7 @@ fn main() {
                     == Some("bound-path")
             {
                 assert_eq!(
-                    header["env"],
+                    business,
                     json!({"PATH":"observed","KEEP":"yes","CHRONO_IMPACT_VIEWS_GZIP":"1"})
                 );
             }
@@ -251,7 +271,7 @@ fn main() {
                 let request: Value =
                     serde_json::from_slice(&std::fs::read("cost-request").unwrap()).unwrap();
                 assert_eq!(
-                    header["env"],
+                    business,
                     request["observations"]["environment"]["effective"]
                 );
                 if std::path::Path::new("reject-command").exists() {
@@ -265,7 +285,7 @@ fn main() {
                 }
             }
             if name == "chrono-judge-mixed" {
-                assert_eq!(header["env"], json!({}));
+                assert_eq!(business, json!({}));
                 assert_eq!(header["timeout_seconds"], 30);
                 assert_eq!(header["output_limit_bytes"], 8388608);
             }
@@ -282,6 +302,10 @@ fn main() {
                 header["timeout_seconds"].as_u64().unwrap() > 0
                     && header["output_limit_bytes"].as_u64().unwrap() > 0
             );
+            let mut wire = Vec::new();
+            input.read_to_end(&mut wire).unwrap();
+            assert!(wire.len() <= 67_108_864);
+            let body = receiver.read(wire.as_slice()).unwrap();
             let mut child = Command::new(path)
                 .arg(header["args"][0].as_str().unwrap())
                 .stdin(Stdio::piped())
@@ -289,11 +313,62 @@ fn main() {
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            io::copy(&mut input, &mut child.stdin.take().unwrap()).unwrap();
+            child.stdin.take().unwrap().write_all(&body).unwrap();
             let out = child.wait_with_output().unwrap();
+            let mut data = out.stdout;
+            let transmitted = if out.status.success() {
+                let scenario = std::fs::read_to_string(".git/bulk-case").unwrap_or_default();
+                let measure = operation == "impact-views-v1" && !scenario.is_empty();
+                if measure && scenario != "small" {
+                    let extra = usize::from(scenario != "exact");
+                    data.resize(8 * 1024 * 1024 + extra, b' ');
+                }
+                let mut transmitted = Vec::new();
+                receiver.write(&mut transmitted, &data).unwrap();
+                if measure {
+                    let offer: Value = serde_json::from_str(raw.as_str().unwrap()).unwrap();
+                    let dir = std::path::Path::new(offer["directory"].as_str().unwrap());
+                    let path = dir.join("response");
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    let mut log = std::fs::OpenOptions::new()
+                        .append(true)
+                        .create(true)
+                        .open(".git/bulk.log")
+                        .unwrap();
+                    let files = std::fs::read_dir(dir)
+                        .unwrap()
+                        .map(|f| f.unwrap().metadata().unwrap().len())
+                        .sum::<u64>();
+                    writeln!(
+                        log,
+                        "{}",
+                        json!({"mode": request["operation"]["mode"],"directory":dir,
+                        "request":body.len(),"stdin":wire.len(),"response":data.len(),
+                        "stdout":transmitted.len(),"files":files})
+                    )
+                    .unwrap();
+                    match scenario.as_str() {
+                        "missing" => std::fs::remove_file(path).unwrap(),
+                        "short" => std::fs::write(path, b"{}").unwrap(),
+                        "replaced" => {
+                            std::fs::rename(&path, dir.join("previous")).unwrap();
+                            std::fs::copy(dir.join("previous"), path).unwrap();
+                        }
+                        "failed" => {
+                            eprint!("command failed after writing");
+                            std::process::exit(9);
+                        }
+                        _ => {}
+                    }
+                }
+                transmitted
+            } else {
+                data
+            };
+            assert!(transmitted.len() as u64 <= header["output_limit_bytes"].as_u64().unwrap());
             let mut stdout = io::stdout().lock();
-            writeln!(stdout,"{}",json!({"exit_code":out.status.code(),"stdout_length":out.stdout.len(),"stderr_length":out.stderr.len()})).unwrap();
-            stdout.write_all(&out.stdout).unwrap();
+            writeln!(stdout,"{}",json!({"exit_code":out.status.code(),"stdout_length":transmitted.len(),"stderr_length":out.stderr.len()})).unwrap();
+            stdout.write_all(&transmitted).unwrap();
             stdout.write_all(&out.stderr).unwrap();
         }
         op => panic!("unexpected runner command {op}"),

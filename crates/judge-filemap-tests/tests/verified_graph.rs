@@ -1239,6 +1239,63 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
 
     let reply = root.join("registration-reply");
     let reader = root.join(".git/reader-faults");
+    let large = root.join(".git/large-originals");
+    let scenario = root.join(".git/bulk-case");
+    let handoffs = root.join(".git/bulk.log");
+    for (mode, case, big) in [
+        ("endpoints", "exact", false),
+        ("endpoints", "bulk", false),
+        ("endpoints", "missing", false),
+        ("endpoints", "short", false),
+        ("endpoints", "replaced", false),
+        ("endpoints", "failed", false),
+        ("endpoints", "bulk", true),
+        ("request", "bulk", true),
+        ("collection", "small", true),
+    ] {
+        if big {
+            fs::write(&large, []).unwrap();
+        }
+        fs::write(&scenario, case).unwrap();
+        fs::write(&handoffs, []).unwrap();
+        let started = std::time::Instant::now();
+        match (mode, case) {
+            ("request", _) => assert_eq!(evaluate(&request), evaluated),
+            ("collection", _) => assert_eq!(collect(&request).unwrap(), collected),
+            (_, "missing" | "short" | "replaced") => {
+                assert!(schedule(true).unwrap_err().contains("receipt"))
+            }
+            (_, "failed") => {
+                assert_eq!(schedule(true).unwrap_err(), "command failed after writing")
+            }
+            _ => assert_eq!(schedule(true).unwrap(), scheduled),
+        }
+        let elapsed = started.elapsed();
+        // A second dispatch would append another JSON document.
+        let mut result: Value = serde_json::from_slice(&fs::read(&handoffs).unwrap()).unwrap();
+        let directory = result.as_object_mut().unwrap().remove("directory").unwrap();
+        assert!(!std::path::Path::new(directory.as_str().unwrap()).exists());
+        assert_eq!(result["mode"], mode);
+        let request = result["request"].as_u64().unwrap();
+        let response = result["response"].as_u64().unwrap();
+        assert_eq!(request > 67_108_864, big);
+        if case == "exact" {
+            assert_eq!(response, 8_388_608);
+        }
+        let file = !matches!(case, "small" | "exact");
+        if file {
+            assert_eq!(response, 8_388_609);
+        }
+        assert_eq!(result["stdin"], if big { 80 } else { request });
+        assert_eq!(result["stdout"], if file { 80 } else { response });
+        assert_eq!(
+            result["files"],
+            u64::from(big) * request + u64::from(file) * response
+        );
+        eprintln!("impact-views-v1 {case} {elapsed:?} {result}");
+    }
+    fs::remove_file(&scenario).unwrap();
+    fs::remove_file(&large).unwrap();
     let log = root.join(".git/reader-log");
     let recorded = || {
         fs::read_to_string(&log)
@@ -1247,20 +1304,29 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>()
     };
-    let run_cli = |operation: &str, input: Value| {
+    let run_wire = |operation: &str, input: &[u8], exchange: Option<&chrono_bulk::Exchange>| {
+        use std::io::Write;
         use std::process::{Command, Stdio};
         let executable = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-filemap-runner"))
             .with_file_name("chrono-judge-filemap");
+        let mut env = std::collections::BTreeMap::new();
+        if let Some(link) = exchange {
+            link.configure(&mut env);
+        }
         let mut child = Command::new(executable)
             .current_dir(&root)
             .arg(operation)
+            .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
         child.wait_with_output().unwrap()
+    };
+    let run_cli = |operation: &str, input: Value| {
+        run_wire(operation, &serde_json::to_vec(&input).unwrap(), None)
     };
     let plan = root.join(".git/mixed-plan");
     let capture = root.join(".git/mixed-classify");
@@ -1522,16 +1588,34 @@ fn impact_evidence_is_bound_before_evaluation_scheduling_and_collection() {
     fs::write(&reply, "trace").unwrap();
     let merged = json!({"binding":"same","processes":["before","remote","after"]});
     let local = json!({"binding":"same","processes":["before","after"]});
-    let query_cli = || {
-        run_cli(
-            "endpoint-tests",
-            json!({
-                "config":CONFIG,"base":base,"candidate":candidate,"scheduling":true,"witnesses":true
-            }),
-        )
-    };
+    let endpoint = json!({
+        "config":CONFIG,"base":base,"candidate":candidate,"scheduling":true,"witnesses":true
+    });
+    let query_cli = || run_cli("endpoint-tests", endpoint.clone());
     let cli = query_cli();
     assert!(cli.status.success() && cli.stderr.is_empty(), "{cli:?}");
+    let input = serde_json::to_vec(&endpoint).unwrap();
+    assert!(input.len() > 128 && cli.stdout.len() > 128);
+    for (req, rep) in [(128, 128), (4096, 128), (128, 1 << 20), (4096, 1 << 20)] {
+        let link =
+            chrono_bulk::Exchange::new("endpoint-tests", &input, req, rep, 4096, 1 << 20).unwrap();
+        let wire = link.input(&input);
+        assert_eq!(wire == input, req == 4096);
+        let out = run_wire("endpoint-tests", wire, Some(&link));
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        assert_eq!(
+            out.stdout.starts_with(chrono_bulk::RECEIPT_PREFIX),
+            rep == 128
+        );
+        assert_eq!(link.finish(out.stdout).unwrap(), cli.stdout);
+    }
+    let link =
+        chrono_bulk::Exchange::new("endpoint-tests", &input, 128, 128, 4096, 1 << 20).unwrap();
+    let mut corrupted = link.input(&input).to_vec();
+    corrupted[30] ^= 1;
+    let out = run_wire("endpoint-tests", &corrupted, Some(&link));
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("receipt"));
     let witness: Value = serde_json::from_slice(&cli.stdout).unwrap();
     assert_eq!(witness["witnesses"]["impact"], evidence["impact"]);
     assert_eq!(witness["git_facts"], merged);
