@@ -77,7 +77,8 @@
         "Vary files, record fields and edge endpoints separately. Distinguish the respective causes in public output. A base-only test remains readable as a retired obligation.",
         "Report the original file path and JSON Pointer for sharded file rows. For moves between files select by both endpoints. Reordering rows within one file leaves test selection unchanged.",
         "For cross-platform aggregation, recompute all impact records, closure and tests from the fixed Git pair and full DELTA using each unit's platform view validated by Registration and its native environment. Reject mismatched endpoints or original unit requests.",
-        "Bind fixed endpoints for execution units and offline aggregation to digests of all records, nodes and edges. Native results provide reachability witnesses, every changed registration record and historical diagnostics. Judges receive the same registration view via registered direct dependencies."
+        "Bind fixed endpoints for execution units and offline aggregation to digests of all records, nodes and edges. Native results provide reachability witnesses, every changed registration record and historical diagnostics. Judges receive the same registration view via registered direct dependencies.",
+        "In 0.1.25, for fixed endpoints, scheduling, evaluation and collection accept requests and replies independently over pipes or verified files. At 64 MiB or above a smaller pipe budget, retain the same tests, witnesses and diagnostics. Reject invalid receipts before using the result."
       ],
       "requires": [
         "judge-filemap/delta-impact-closure",

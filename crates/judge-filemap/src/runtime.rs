@@ -19,6 +19,14 @@ pub(crate) fn command_limits(timeout: Option<u64>, limit: Option<u64>)
     }
 }
 
+/// A sealed input for cost preparation retains its independent ceiling.
+/// Impact views carry both original registries, not a single sealed request.
+fn request_limit(operation: &str) -> (limit: u64)
+    ensures limit == if operation@ == "filemap-views"@ { 67108864u64 } else { 268435456u64 },
+{
+    if operation == "filemap-views" { 67_108_864 } else { 268_435_456 }
+}
+
 pub fn terminated(frame: &[u8]) -> (complete: bool)
     ensures complete == terminated_spec(frame),
 {
@@ -137,9 +145,10 @@ pub(crate) struct Reader {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Reader {
-    // verus-boundary 8e020c03ce0cf037dc3f0ec003881aad3e1dbfcb56c3f6916102b83df2e48e60 Open the runner child and its stdin and stdout pipes, then read the Git binding observation.
+    // verus-boundary 4e97ae39a406ed97d0a835d588e172dca0fadb71ce0be7485da2274c0df97227 Open the runner child and its stdin and stdout pipes, then read the Git binding observation.
     pub fn open(root: &Path, header: Value) -> Result<Self, String> {
         let mut child = Command::new("chrono-harness")
+            .env_remove(chrono_bulk::ENV)
             .arg("git-facts-v1")
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -248,7 +257,7 @@ impl Program {
             digest: hex::encode(hasher.0.finalize()),
         })
     }
-    // verus-boundary 56040b3967ad8b9d4c1088598001e3e88c0018f988a33ca89325fcb5a4af428f Run the bounded command and adapt native streams and UTF-8 to transport_result, command_output and failure_message.
+    // verus-boundary 10052e83677d5dd569a3b08e77c1c035f0e59035c1522d004b9413361dfc9266 Pass request_limit and command_limits to the native exchange. Use transport_result and command_output before consuming a file and preserve failure_message.
     pub fn run(
         &self,
         root: &Path,
@@ -261,8 +270,19 @@ impl Program {
             policy["timeout_seconds"].as_u64(),
             policy["stdout_limit_bytes"].as_u64(),
         )?;
+        let exchange = chrono_bulk::Exchange::new(
+            operation,
+            input,
+            64 * 1024 * 1024,
+            limit,
+            request_limit(operation),
+            256 * 1024 * 1024,
+        )?;
+        let mut env = env.clone();
+        exchange.configure(&mut env);
         let header = json!({"program":self.path,"args":[operation],"env":env,"timeout_seconds":timeout,"output_limit_bytes":limit,"expected_sha256":self.digest});
         let mut child = Command::new("chrono-harness")
+            .env_remove(chrono_bulk::ENV)
             .arg("run-command-v1")
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -276,7 +296,7 @@ impl Program {
             .map_err(|e| e.to_string())
             .and_then(|_| {
                 send.write_all(b"\n")
-                    .and_then(|_| send.write_all(input))
+                    .and_then(|_| send.write_all(exchange.input(input)))
                     .map_err(|e| e.to_string())
             });
         drop(send);
@@ -303,7 +323,7 @@ impl Program {
             lengths.exit_code,
         ) {
             Output::Invalid => Err("E_PROTOCOL: command stream lengths differ".into()),
-            Output::Success(stdout) => Ok(stdout.to_vec()),
+            Output::Success(stdout) => exchange.finish(stdout.to_vec()),
             Output::Failure(stderr) => {
                 let message = std::str::from_utf8(stderr)
                     .map_err(|e| e.to_string())?
