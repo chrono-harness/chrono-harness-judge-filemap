@@ -80,6 +80,7 @@
         "Bind fixed endpoints for execution units and offline aggregation to digests of all records, nodes and edges. Native results provide reachability witnesses, every changed registration record and historical diagnostics. Judges receive the same registration view via registered direct dependencies.",
         "In 0.1.25, for fixed endpoints, scheduling, evaluation and collection accept requests and replies independently over pipes or verified files. At 64 MiB or above a smaller pipe budget, retain the same tests, witnesses and diagnostics. Reject invalid receipts before using the result."
       ],
+      "details": "In 0.1.26 large scoped results can encode the complete closure as closure_v1 to avoid repeating shared causes in a bounded report. Direct consumers of the old inline field should use decode_impact, or request inline endpoint witnesses. Use one Filemap version for evaluation, summary, costs and replay. Preserve the original traversal order, evidence and selection.",
       "requires": [
         "judge-filemap/delta-impact-closure",
         "judge-filemap/incremental-preservation"
@@ -209,6 +210,15 @@
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/52096405059",
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/52097395776",
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/265#issuecomment-8117922371"
+      ]
+    },
+    {
+      "requirement": "judge-filemap/impact-result-witnesses",
+      "tag": "v0.1.26",
+      "change": "fixed",
+      "state": "planned",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/276"
       ]
     }
   ]

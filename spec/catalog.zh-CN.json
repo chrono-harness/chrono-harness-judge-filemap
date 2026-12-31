@@ -80,6 +80,7 @@
         "执行单元和离线汇总的固定两端绑定完整记录、节点和边的摘要。原生结果提供到达的见证、所有变化的登记记录和历史诊断。判官通过已登记的直接依赖收到同一登记视图。",
         "0.1.25 对固定端点，调度、判定和收集的请求与响应分别支持管道和可核验文件。达到 64 MiB 或超过更小的管道预算时，保留相同的测试、见证和诊断。使用结果前拒绝不匹配的回执。"
       ],
+      "details": "0.1.26 可把按范围计算的大闭包完整编码为 closure_v1，避免在有大小上限的报告中重复传输共同原因。原先直接读内联字段的使用方应当用 decode_impact，还可请求端点内联见证。判定、摘要、成本与重放使用同一版本的 Filemap。保留原遍历顺序、证据与选测结果。",
       "requires": [
         "judge-filemap/delta-impact-closure",
         "judge-filemap/incremental-preservation"
@@ -209,6 +210,15 @@
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/52096405059",
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/52097395776",
         "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/265#issuecomment-8117922371"
+      ]
+    },
+    {
+      "requirement": "judge-filemap/impact-result-witnesses",
+      "tag": "v0.1.26",
+      "change": "fixed",
+      "state": "planned",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/276"
       ]
     }
   ]
