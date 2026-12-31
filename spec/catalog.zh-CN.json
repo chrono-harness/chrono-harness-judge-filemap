@@ -216,9 +216,13 @@
       "requirement": "judge-filemap/impact-result-witnesses",
       "tag": "v0.1.26",
       "change": "fixed",
-      "state": "planned",
+      "state": "ready",
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/276"
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/276",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/pull/277",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/52956517411",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/actions/runs/52957711168",
+        "https://github.com/chrono-harness/chrono-harness-judge-filemap/issues/276#issuecomment-8252926040"
       ]
     }
   ]
