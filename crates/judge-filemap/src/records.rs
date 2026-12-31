@@ -436,7 +436,7 @@ pub mod target_policy {
     { plain && !collision && clean }
 
     #[derive(Clone, Copy)]
-    pub(crate) enum Format { Full, Targets }
+    pub(crate) enum Format { Full, Targets, Closure }
 
     pub(crate) enum Wire { Full, Plain, Index(usize) }
 
@@ -490,7 +490,7 @@ pub mod target_policy {
         requires size <= BOUND ==> inflate.requires(()),
         ensures if size > BOUND {
             out matches Err(e) && e@ == (if kind is Full { "oversized full inventory"@ }
-                else { "oversized target index"@ })
+                else if kind is Closure { "oversized closure"@ } else { "oversized target index"@ })
         } else {
             match out {
                 Ok(raw) => raw.len() <= BOUND && inflate.ensures((), Ok((raw, 0usize))),
@@ -498,7 +498,7 @@ pub mod target_policy {
                     (exists|raw: Vec<u8>, tail: usize| #[trigger] inflate.ensures((), Ok((raw, tail)))
                         && (raw.len() > BOUND || tail > 0)
                         && e@ == (if kind is Full { "oversized full inventory or trailing gzip data"@ }
-                            else { "oversized target index or trailing gzip data"@ })),
+                            else if kind is Closure { "oversized closure or trailing gzip data"@ } else { "oversized target index or trailing gzip data"@ })),
             }
         },
     {
@@ -506,6 +506,7 @@ pub mod target_policy {
             return Err(match kind {
                 Format::Full => "oversized full inventory".to_owned(),
                 Format::Targets => "oversized target index".to_owned(),
+                Format::Closure => "oversized closure".to_owned(),
             });
         }
         let (raw, tail) = inflate()?;
@@ -513,6 +514,7 @@ pub mod target_policy {
             return Err(match kind {
                 Format::Full => "oversized full inventory or trailing gzip data".to_owned(),
                 Format::Targets => "oversized target index or trailing gzip data".to_owned(),
+                Format::Closure => "oversized closure or trailing gzip data".to_owned(),
             });
         }
         Ok(raw)
@@ -527,7 +529,7 @@ pub mod target_policy {
             forall|v: T| count > 0 && canonical && #[trigger] restore.ensures((), Ok(v)) ==> hash.requires((&v,)),
         ensures if count == 0 || !canonical {
             out matches Err(e) && e@ == (if kind is Full { "noncanonical full inventory"@ }
-                else { "noncanonical target index"@ })
+                else if kind is Closure { "noncanonical closure"@ } else { "noncanonical target index"@ })
         } else {
             match out {
                 Ok(v) => restore.ensures((), Ok(v)) &&
@@ -537,7 +539,7 @@ pub mod target_policy {
                         (hash.ensures((&v,), Err(e)) ||
                             (exists|s: String| #[trigger] hash.ensures((&v,), Ok(s)) && s@ != expected@
                                 && e@ == (if kind is Full { "full inventory digest mismatch"@ }
-                                    else { "indexed record digest mismatch"@ })))),
+                                    else if kind is Closure { "closure digest mismatch"@ } else { "indexed record digest mismatch"@ })))),
             }
         },
     {
@@ -545,6 +547,7 @@ pub mod target_policy {
             return Err(match kind {
                 Format::Full => "noncanonical full inventory".to_owned(),
                 Format::Targets => "noncanonical target index".to_owned(),
+                Format::Closure => "noncanonical closure".to_owned(),
             });
         }
         let value = restore()?;
@@ -553,6 +556,7 @@ pub mod target_policy {
             return Err(match kind {
                 Format::Full => "full inventory digest mismatch".to_owned(),
                 Format::Targets => "indexed record digest mismatch".to_owned(),
+                Format::Closure => "closure digest mismatch".to_owned(),
             });
         }
         Ok(value)
@@ -569,7 +573,7 @@ pub mod target_policy {
         if ordered_slots(ids) { return Ok(()); }
         match kind {
             Format::Full => Err("invalid inventory slots"),
-            Format::Targets => Err("invalid target slots"),
+            Format::Targets | Format::Closure => Err("invalid target slots"),
         }
     }
 
@@ -588,6 +592,36 @@ pub mod target_policy {
         let fresh = insert(slot);
         if !fresh && matches!(kind, Format::Full) { return Err("duplicate inventory target"); }
         Ok(remaining)
+    }
+
+    /// The packed witness replaces the entire inline closure in a scoped impact.
+    pub fn closure_payload<T>(packed: Option<T>, scoped: bool, inline: bool, full: bool)
+        -> (out: Result<Option<T>, &'static str>)
+        ensures out == if packed is Some && (!scoped || inline || full) {
+            Err("mixed or unscoped closure")
+        } else { Ok(packed) },
+    {
+        if packed.is_some() && (!scoped || inline || full) { Err("mixed or unscoped closure") }
+        else { Ok(packed) }
+    }
+
+    /// Charge the hex expansion and header before choosing the compressed wire.
+    pub(crate) fn encode_closure<F: FnOnce() -> Result<Vec<u8>, String>>(
+        raw: usize, compress: F,
+    ) -> (out: Result<Option<Vec<u8>>, String>)
+        requires 1048576 <= raw <= BOUND ==> compress.requires(()),
+        ensures if 1048576 <= raw <= BOUND {
+            match out {
+                Ok(Some(bytes)) => compress.ensures((), Ok(bytes)) && 2 * bytes.len() + 256 < raw,
+                Ok(None) => exists|bytes: Vec<u8>| #[trigger] compress.ensures((), Ok(bytes))
+                    && 2 * bytes.len() + 256 >= raw,
+                Err(e) => compress.ensures((), Err(e)),
+            }
+        } else { out == Ok(None) },
+    {
+        if !try_index(true, raw) { return Ok(None); }
+        let bytes = compress()?;
+        if use_index(raw, bytes.len(), raw) { Ok(Some(bytes)) } else { Ok(None) }
     }
 
     pub(crate) fn inventory_payload<T>(packed: Option<T>, hash: bool, rows: bool, nodes: bool)
@@ -650,7 +684,7 @@ mod target_index {
 
     #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
-    struct PackedInventory {
+    struct PackedBody {
         gzip_hex: String,
         sha256: String,
     }
@@ -662,7 +696,7 @@ mod target_index {
         Ok(hex::encode(hash.0.finalize()))
     }
 
-    // verus-boundary 9a357f067be6da9760c74e93ac15de005a18431c8f3088f3d8779ea5ffc24616 Factor file_candidate rows from BTreeMap and use encode_full to bound the Serde and gzip representations.
+    // verus-boundary 57fd55fc73badf83c4d286279f06e27026c2f9bdbc28ada1beb08a3cd5045ae4 Factor file_candidate rows from BTreeMap and use encode_full to bound the Serde and gzip representations.
     fn pack_inventory(mut impact: Impact) -> Result<Value, String> {
         let mut rows = std::mem::take(&mut impact.records);
         let mut nodes = std::mem::take(&mut impact.nodes);
@@ -724,7 +758,7 @@ mod target_index {
         let fields = value.as_object_mut().unwrap();
         fields.remove("records");
         fields.remove("nodes");
-        value["full_inventory_v1"] = json!(PackedInventory {
+        value["full_inventory_v1"] = json!(PackedBody {
             gzip_hex: hex::encode(packed),
             sha256
         });
@@ -780,8 +814,8 @@ mod target_index {
         Ok((data.rows, data.nodes))
     }
 
-    // verus-boundary 130d32e6a25090619b33829e2bd11caee2b1ba53fdbfe464a1c00b47ae50cceb Adapt full inventory Serde, gzip and hash operations to read_payload and restore_checked.
-    fn unpack(packed: PackedInventory) -> Result<(Rows, Nodes), String> {
+    // verus-boundary 770780d4800d9596a8b77c809898fa5edb69cf21ef6ea75e9fe9939b3e4c28e8 Adapt full inventory Serde, gzip and hash operations to read_payload and restore_checked.
+    fn unpack(packed: PackedBody) -> Result<(Rows, Nodes), String> {
         let raw = read_payload(Format::Full, packed.gzip_hex.len(), || {
             inflate(packed.gzip_hex)
         })?;
@@ -796,9 +830,35 @@ mod target_index {
         )
     }
 
-    // verus-boundary 186bdfca29edae3dd65247bda18dc8b08a60a0be22ec419ede159c509c14d090 Read full_inventory_v1 via inventory_payload before decoding typed inline fields and any packed body.
+    // verus-boundary c5e3404c70fdb73fc7fd91d885b4ec776ee781a1654c3e935b608e6d2738d0c2 Bind typed Serde, gzip and SHA-256 to closure_payload, inventory_payload, read_payload and restore_checked.
     pub fn decode_impact(mut value: Value) -> Result<Impact, serde_json::Error> {
         use serde::de::Error;
+        let closure = value.as_object_mut().and_then(|v| v.remove("closure_v1"));
+        if let Some(payload) = closure_payload(
+            closure,
+            value.get("inventory_sha256").is_some_and(Value::is_string),
+            value.get("closure").is_some(),
+            value.get("full_inventory_v1").is_some(),
+        )
+        .map_err(serde_json::Error::custom)?
+        {
+            let packed: PackedBody = serde_json::from_value(payload)?;
+            let raw = read_payload(Format::Closure, packed.gzip_hex.len(), || {
+                inflate(packed.gzip_hex)
+            })
+            .map_err(serde_json::Error::custom)?;
+            let decoded: crate::verified_graph::Closure = serde_json::from_slice(&raw)?;
+            let canonical = serde_json::to_value(decoded)?;
+            value["closure"] = restore_checked(
+                Format::Closure,
+                raw.len(),
+                serde_json::to_vec(&canonical)? == raw,
+                &packed.sha256,
+                || Ok(canonical),
+                |_| Ok(hex::encode(Sha256::digest(&raw))),
+            )
+            .map_err(serde_json::Error::custom)?;
+        }
         let packed = value
             .as_object_mut()
             .and_then(|v| v.remove("full_inventory_v1"));
@@ -820,10 +880,32 @@ mod target_index {
         Ok(impact)
     }
 
+    /// Only judge output shares repeated causes. Endpoint witnesses stay inline.
+    // verus-boundary 817dc4c18c6fe9534dcb2308363074f68c917d9fc564a710b628015ce38b0e3d Pass scoped Serde output through project_impact and encode_closure, then bind the complete canonical closure with SHA-256.
+    pub fn wire_impact(impact: Impact) -> Result<Value, String> {
+        let scoped = impact.inventory_sha256.is_some();
+        crate::project_impact(scoped, wire_inventory(impact)?, |mut value| {
+            let raw = serde_json::to_vec(&value["closure"]).map_err(|e| e.to_string())?;
+            let packed = encode_closure(raw.len(), || {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                std::io::Write::write_all(&mut encoder, &raw).map_err(|e| e.to_string())?;
+                encoder.finish().map_err(|e| e.to_string())
+            })?;
+            if let Some(bytes) = packed {
+                value.as_object_mut().unwrap().remove("closure");
+                value["closure_v1"] = json!(PackedBody {
+                    gzip_hex: hex::encode(bytes),
+                    sha256: hex::encode(Sha256::digest(&raw)),
+                });
+            }
+            Ok(value)
+        })
+    }
+
     /// Keep small results in their public form. Only the judge wire
     /// shares repeated targets. Ordinary Impact serialization expands all rows.
-    // verus-boundary 7dc572c33716c00eda27238708a6d4d950085be2ff02dd7f5bc360403aeae120 Adapt wire_format and use_index decisions to ordered target sets, gzip and Serde.
-    pub fn wire_impact(mut impact: Impact) -> Result<Value, String> {
+    // verus-boundary 4f9d0da455b37e144b0c47ef7840243903ad5651e7142f444c336be4b2b39cc5 Adapt wire_format and use_index decisions to ordered target sets, gzip and Serde.
+    fn wire_inventory(mut impact: Impact) -> Result<Value, String> {
         let bytes = match wire_format(
             impact.inventory_sha256.is_some(),
             impact.nodes.len(),

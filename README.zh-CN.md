@@ -18,6 +18,8 @@
 
 按范围计算的判官结果较大时，`records` 可包含 `rows`、`target_index_v1` 和 `records_sha256`。按记录 ID 顺序给存在的端点编号，每条记录先基线再候选。索引将每个目标映射到有序编号列表，使用单个 gzip 成员压缩规范 JSON，再转成十六进制。编码字节、解压 JSON 和还原目标字符串各限 64 MiB。解码器校验完整记录表的摘要后才生成投影。评估、原生重放、成本准备和摘要查询须使用同一版本的 FILEMAP。解码器也接受普通记录。重新序列化已解码的 `Impact` 或查询端点见证可取得普通记录。
 
+按范围计算时，若闭包的规范 JSON 至少 1 MiB 且压缩后更小，判官可用 `closure_v1` 代替 `closure`。`gzip_hex` 保存单个 gzip 成员的十六进制，`sha256` 绑定解压后的规范 JSON。十六进制和解压 JSON 各限 64 MiB。`decode_impact` 按原序还原全部触发原因、前驱和走过的边。混用两种表示、缺少清单摘要、尾随数据或摘要不符都会解码失败。端点见证和 `closure-v1` 查询仍直接给出闭包。
+
 无范围判定达到 4,096 个节点时，`full_inventory_v1` 用一个有界 gzip 成员和展开后的摘要保存完整记录与节点。只有两端相同且与文件记录一致的定义共用模板，保留所有例外和引用关系。用 `decode_impact` 还原完整 `Impact`，或用 `impact-summary` 读取已校验的投影。评估、摘要和成本准备须使用同一版 FILEMAP。
 
 `chrono-judge-filemap endpoint-tests` 在宿主仓根目录运行。标准输入为含 `config`、`base`、`candidate` 的 JSON 对象，分别提供登记入口和两个完整 Git 提交 ID。命令读取固定端点的登记、文件树和显式语义文档，返回 `tests`、`retired_tests` 与 `findings`。调用方须处理全部 findings，发现 error 时停止采用选择结果。读取或解码失败时返回 2 并写入标准错误。

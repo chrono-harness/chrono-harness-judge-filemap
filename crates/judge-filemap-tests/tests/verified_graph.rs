@@ -22,6 +22,11 @@ verus! {
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn compact_index_limits_and_restore_errors() {
     use policy::target_policy::*;
+    expect(matches!(closure_payload(Some(7u8), true, false, false), Ok(Some(7))));
+    expect(closure_payload(Some(7u8), false, false, false).is_err());
+    expect(closure_payload(Some(7u8), true, true, false).is_err());
+    expect(closure_payload(Some(7u8), true, false, true).is_err());
+    expect(matches!(closure_payload::<u8>(None, false, true, false), Ok(None)));
     expect(!try_index(false, BOUND));
     expect(!try_index(true, 1048575));
     expect(try_index(true, 1048576));
@@ -735,6 +740,95 @@ fn impact_views_reject_incomplete_or_over_budget_streams() {
     let mut corrupt = gzip;
     *corrupt.last_mut().unwrap() ^= 1;
     assert!(decode_view(corrupt, 4096).is_err());
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn scoped_closure_preserves_all_shared_causes_and_costs() {
+    use chrono_judge_filemap::{decode_impact, impact_summary, scope_impact, wire_impact};
+    use policy::{EdgeKind, Origin, UnionEdge, closure_for_bound_roots};
+    use serde_json::json;
+    let (mut impact, _) = chrono_judge_filemap::produce(
+        &support::views("standard", "standard"),
+        &[support::delta("src.bin")],
+        support_classification::reply(&["src.bin"]),
+    );
+    let mut small = impact.clone();
+    scope_impact(&mut small).unwrap();
+    assert_eq!(wire_impact(small.clone()).unwrap(), json!(small));
+    let root = "project:shared";
+    for i in 0..128 {
+        let id = format!("source/{i:04}/{}", "ab".repeat(64));
+        impact.seed_causes.push(seed(&id, root, "source", "change"));
+    }
+    for i in 0..256 {
+        impact.edges.push(UnionEdge {
+            edge: edge(root, EdgeKind::Compile, &format!("project:client-{i:03}")),
+            origin: Origin::Both,
+        });
+    }
+    impact.closure = closure_for_bound_roots(&impact.edges, &impact.seed_causes);
+    let before = serde_json::to_value(&impact).unwrap();
+    assert_eq!(wire_impact(impact.clone()).unwrap(), before);
+    scope_impact(&mut impact).unwrap();
+    let original = serde_json::to_value(&impact).unwrap();
+    let plain = serde_json::to_vec(&original).unwrap();
+    assert!(serde_json::to_vec(&impact.closure).unwrap().len() > 8 * 1024 * 1024);
+    let packed = wire_impact(impact.clone()).unwrap();
+    let bytes = serde_json::to_vec(&packed).unwrap();
+    assert!(
+        bytes.len() < 1024 * 1024,
+        "plain {}, wire {}",
+        plain.len(),
+        bytes.len()
+    );
+    assert_eq!(wire_impact(impact).unwrap(), packed);
+    let restored = decode_impact(packed.clone()).unwrap();
+    assert_eq!(serde_json::to_value(restored).unwrap(), original);
+    assert_eq!(
+        impact_summary(&bytes[..]).unwrap(),
+        impact_summary(&plain[..]).unwrap()
+    );
+    check_packed_cost(&packed, &plain, "/closure_v1/sha256");
+    let reject = |value: serde_json::Value| {
+        impact_summary(serde_json::to_vec(&value).unwrap().as_slice())
+            .unwrap_err()
+            .to_string()
+    };
+    for field in ["closure", "full_inventory_v1", "inventory_sha256"] {
+        let mut mixed = packed.clone();
+        mixed[field] = json!(null);
+        assert_eq!(reject(mixed), "mixed or unscoped closure");
+    }
+    let mut unscoped = packed.clone();
+    unscoped.as_object_mut().unwrap().remove("inventory_sha256");
+    assert_eq!(reject(unscoped), "mixed or unscoped closure");
+    let hex = packed["closure_v1"]["gzip_hex"].as_str().unwrap();
+    for invalid in [
+        format!("{hex}00"),
+        format!("{hex}{hex}"),
+        hex[..hex.len() - 2].into(),
+        format!("ff{}", &hex[2..]),
+    ] {
+        let mut bad = packed.clone();
+        bad["closure_v1"]["gzip_hex"] = json!(invalid);
+        assert!(decode_impact(bad).is_err());
+    }
+    // Even an internally matching digest cannot authorize noncanonical JSON.
+    use flate2::{Compression, write::GzEncoder};
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let mut raw = serde_json::to_vec(&json!(small.closure)).unwrap();
+    raw.push(b' ');
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&raw).unwrap();
+    let hex_bytes = |data: &[u8]| data.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut wrong = packed;
+    wrong["closure_v1"] = json!({
+        "gzip_hex":hex_bytes(&encoder.finish().unwrap()),
+        "sha256":hex_bytes(&Sha256::digest(&raw)),
+    });
+    assert_eq!(reject(wrong), "noncanonical closure");
 }
 
 #[cfg(all(test, not(verus_keep_ghost)))]
